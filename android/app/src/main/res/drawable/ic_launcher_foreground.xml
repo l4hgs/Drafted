@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!--
+        Concept 1: The Stepped Calendar Tile (16x16 1-bit pixel matrix)
+        Scaled at 3.5dp per pixel (56dp grid) and centered at (26, 26)
+        within the 108dp adaptive icon canvas safe zone.
+    -->
+    <group
+        android:scaleX="3.5"
+        android:scaleY="3.5"
+        android:translateX="26"
+        android:translateY="26">
+        <!-- Two 2x2 top binding tabs (rows 1..2, cols 4..5 and 10..11) -->
+        <path
+            android:fillColor="#111111"
+            android:pathData="M4,1h2v2h-2z M10,1h2v2h-2z" />
+
+        <!-- Stepped 12x12 outer calendar frame (rows 3..14, cols 2..13) with 2px header bar -->
+        <path
+            android:fillColor="#111111"
+            android:pathData="M3,3h10v1h-10z M2,4h12v1h-12z M2,5h1v9h-1z M13,5h1v9h-1z M3,14h10v1h-10z" />
+
+        <!-- Centered stepped pixel checkmark (rows 7..11, cols 5..10) -->
+        <path
+            android:fillColor="#111111"
+            android:pathData="M10,7h1v1h-1z M9,8h2v1h-2z M5,9h1v1h-1z M8,9h2v1h-2z M5,10h4v1h-4z M6,11h2v1h-2z" />
+    </group>
+</vector>

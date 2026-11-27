@@ -1,0 +1,70 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IDE & Editor files
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# Flutter / Dart / Pub
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+/build/
+/coverage/
+.widget_preview/
+
+# Build binaries & release artifacts
+*.apk
+*.aab
+*.ipa
+
+# Symbolication & Obfuscation
+app.*.symbols
+app.*.map.json
+
+# Android build & signing secrets
+/android/build/
+/android/app/debug
+/android/app/profile
+/android/app/release
+/android/.gradle/
+**/local.properties
+**/key.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+google-services.json
+GoogleService-Info.plist
+
+# iOS / macOS Pods & generated artifacts
+/ios/Pods/
+/macos/Pods/
+
+# Local runtime cache & environment secrets (never commit .env; keep .env.example tracked)
+drafted_cache.json
+.env
+.env.*
+!.env.example

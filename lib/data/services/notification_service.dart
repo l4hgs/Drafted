@@ -42,15 +42,32 @@ class NotificationService {
   int _radarNotificationId(String eventId) =>
       90000 + (eventId.hashCode.abs() % 80000);
 
+  void _configureLocalTimeZone() {
+    try {
+      tz.initializeTimeZones();
+      final now = DateTime.now();
+      final offsetMs = now.timeZoneOffset.inMilliseconds;
+      final nowMs = now.millisecondsSinceEpoch;
+      tz.Location? matched;
+      for (final entry in tz.timeZoneDatabase.locations.entries) {
+        if (entry.value.timeZone(nowMs).offset == offsetMs) {
+          matched = entry.value;
+          if (!entry.key.startsWith('Etc/')) break;
+        }
+      }
+      if (matched != null) {
+        tz.setLocalLocation(matched);
+      }
+    } catch (_) {
+      // Safe fallback to default tz.local if timezone DB lookup fails.
+    }
+  }
+
   /// Initializes timezone database and native local notification channels.
   Future<void> initialize({bool enablePlatform = true}) async {
     if (_initialized) return;
 
-    try {
-      tz.initializeTimeZones();
-    } catch (_) {
-      // Ignore if already initialized.
-    }
+    _configureLocalTimeZone();
 
     if (enablePlatform && !kIsWeb) {
       try {
@@ -67,6 +84,9 @@ class NotificationService {
           macOS: darwinInit,
         );
         await _plugin.initialize(initSettings);
+        final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>();
+        await androidPlugin?.requestNotificationsPermission();
         _platformAvailable = true;
       } catch (_) {
         // Headless test runner or platform without notification channel support.

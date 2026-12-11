@@ -10,6 +10,7 @@ import '../../core/theme/app_typography.dart';
 import '../../data/models/post.dart';
 import '../../widgets/drafted_logo.dart';
 import '../controllers/calendar_controller.dart';
+import '../widgets/drafted_toast.dart';
 import '../widgets/header_section.dart';
 import '../widgets/pixel_icons.dart';
 
@@ -47,21 +48,10 @@ Future<void> launchPlatformPublishApp(
   }
 
   if (!launchedWeb && context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: AppColors.charcoalInk,
-        behavior: SnackBarBehavior.floating,
-        shape:
-            const RoundedRectangleBorder(borderRadius: AppRadii.buttonRadius),
-        content: Text(
-          'Open ${platform.badgeLabel}: ${platform.webFallbackUrl}',
-          style: AppTypography.sans(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w600,
-            color: AppColors.white,
-          ),
-        ),
-      ),
+    DraftedToast.show(
+      context,
+      message: 'Open ${platform.badgeLabel}: ${platform.webFallbackUrl}',
+      icon: Icons.open_in_new_rounded,
     );
   }
 }
@@ -103,20 +93,20 @@ class _PublishBridgeScreenState extends ConsumerState<PublishBridgeScreen> {
   }
 
   String _formatLiveCountdown(DateTime? scheduledAt) {
-    if (scheduledAt == null) return 'Ready to Publish Now';
+    if (scheduledAt == null) return 'Ready now';
     final diff = scheduledAt.difference(_now);
     if (diff.isNegative || diff.inMinutes <= 0) {
-      return 'Ready to Publish Now';
+      return 'Ready now';
     }
     if (diff.inDays >= 1) {
       final remHours = diff.inHours % 24;
-      return 'Scheduled in ${diff.inDays}d ${remHours}h';
+      return 'In ${diff.inDays}d ${remHours}h';
     }
     if (diff.inHours >= 1) {
       final remMins = diff.inMinutes % 60;
-      return 'Scheduled in ${diff.inHours}h ${remMins}m';
+      return 'In ${diff.inHours}h ${remMins}m';
     }
-    return 'Scheduled in ${diff.inMinutes}m';
+    return 'In ${diff.inMinutes}m';
   }
 
   String _buildFormattedPayload(Post post) {
@@ -142,33 +132,11 @@ class _PublishBridgeScreenState extends ConsumerState<PublishBridgeScreen> {
     });
 
     if (context.mounted) {
-      final messenger = ScaffoldMessenger.of(context);
-      messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(
-        SnackBar(
-          backgroundColor: AppColors.charcoalInk,
-          behavior: SnackBarBehavior.floating,
-          shape:
-              const RoundedRectangleBorder(borderRadius: AppRadii.buttonRadius),
-          content: Row(
-            children: [
-              const Icon(
-                Icons.check_circle_rounded,
-                size: 18,
-                color: AppColors.statusGreen,
-              ),
-              const SizedBox(width: 8),
-              Text(
-                'Copied to Clipboard ✓',
-                style: AppTypography.sans(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.white,
-                ),
-              ),
-            ],
-          ),
-        ),
+      DraftedToast.show(
+        context,
+        message: 'Copied to Clipboard ✓',
+        icon: Icons.check_circle_rounded,
+        isSuccess: true,
       );
     }
   }
@@ -180,22 +148,10 @@ class _PublishBridgeScreenState extends ConsumerState<PublishBridgeScreen> {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: AppColors.charcoalInk,
-            behavior: SnackBarBehavior.floating,
-            shape: const RoundedRectangleBorder(
-              borderRadius: AppRadii.buttonRadius,
-            ),
-            content: Text(
-              'Asset link: $rawUrl',
-              style: AppTypography.sans(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: AppColors.white,
-              ),
-            ),
-          ),
+        DraftedToast.show(
+          context,
+          message: 'Asset link: $rawUrl',
+          icon: Icons.link_rounded,
         );
       }
     }
@@ -205,37 +161,11 @@ class _PublishBridgeScreenState extends ConsumerState<PublishBridgeScreen> {
     ref.read(postsControllerProvider.notifier).markAsPublished(post.id);
     ref.read(activePublishPostIdProvider.notifier).selectPost(null);
 
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        backgroundColor: AppColors.charcoalInk,
-        behavior: SnackBarBehavior.floating,
-        shape:
-            const RoundedRectangleBorder(borderRadius: AppRadii.buttonRadius),
-        content: Row(
-          children: [
-            const Icon(
-              Icons.verified_rounded,
-              size: 18,
-              color: AppColors.statusGreen,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'Published "${post.title}" • Alerts archived!',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppTypography.sans(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.white,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+    DraftedToast.show(
+      context,
+      message: 'Published "${post.title}" • Alerts archived!',
+      icon: Icons.verified_rounded,
+      isSuccess: true,
     );
   }
 
@@ -270,129 +200,118 @@ class _PublishBridgeScreenState extends ConsumerState<PublishBridgeScreen> {
 
     return ListView(
       physics: const BouncingScrollPhysics(),
-      padding: EdgeInsets.fromLTRB(20, topInset, 20, 120),
+      padding: EdgeInsets.fromLTRB(0, topInset, 0, 120),
       children: [
-        // ── 1. READY QUEUE SELECTOR STRIP ───────────────────────────────────
+        // ── 1. FULL-BLEED READY QUEUE SELECTOR STRIP ────────────────────────
         if (readyPosts.isNotEmpty) ...[
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final item in readyPosts) ...[
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: _ReadyQueueChip(
-                      post: item,
-                      isSelected: item.id == activePost.id,
-                      onTap: () {
-                        setState(() => _copiedFeedback = false);
-                        ref
-                            .read(activePublishPostIdProvider.notifier)
-                            .selectPost(item.id);
-                      },
-                    ),
-                  ),
-                ],
-              ],
+          SizedBox(
+            height: 36,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              itemCount: readyPosts.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final item = readyPosts[index];
+                return _ReadyQueueChip(
+                  post: item,
+                  isSelected: item.id == activePost.id,
+                  onTap: () {
+                    setState(() => _copiedFeedback = false);
+                    ref
+                        .read(activePublishPostIdProvider.notifier)
+                        .selectPost(item.id);
+                  },
+                );
+              },
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
         ],
 
         // ── 2. LIVE COUNTDOWN BANNER (BORDERLESS SOFT TINT) ─────────────────
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: isAlreadyPublished
-                ? AppColors.statusGreenTint
-                : AppColors.statusAmberTint,
-            borderRadius: AppRadii.cardRadius,
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: Row(
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: isAlreadyPublished
+                      ? AppColors.statusGreenTint
+                      : AppColors.statusAmberTint,
+                  borderRadius: AppRadii.cardRadius,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Stack(
-                      clipBehavior: Clip.none,
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        Container(
-                          width: 38,
-                          height: 38,
-                          decoration: BoxDecoration(
-                            color: AppColors.charcoalInk,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          alignment: Alignment.center,
-                          child: Icon(
-                            isAlreadyPublished
-                                ? Icons.verified_rounded
-                                : Icons.bolt_rounded,
-                            size: 19,
-                            color: AppColors.white,
-                          ),
-                        ),
-                        if (!isAlreadyPublished)
-                          Positioned(
-                            top: -2,
-                            right: -2,
-                            child: Container(
-                              width: 10,
-                              height: 10,
-                              decoration: BoxDecoration(
-                                color: AppColors.statusAmber,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: AppColors.statusAmberTint,
-                                  width: 2,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
+                        Flexible(
+                          child: Text(
                             isAlreadyPublished
                                 ? 'PUBLISHED & ARCHIVED'
-                                : 'T-MINUS 0: READY FOR NATIVE EXPORT',
+                                : 'T-MINUS 0 • READY',
                             maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                            softWrap: false,
+                            overflow: TextOverflow.fade,
                             style: AppTypography.pixel(
-                              fontSize: 12,
+                              fontSize: 11.5,
                               fontWeight: FontWeight.w600,
                               color: AppColors.charcoalInk,
                               letterSpacing: 0.4,
                             ),
                           ),
-                          const SizedBox(height: 3),
-                          Text.rich(
-                            TextSpan(
-                              text: '$scheduledSummary • ',
-                              style: AppTypography.sans(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w500,
-                                color: AppColors.textSecondary,
-                              ),
-                              children: [
-                                TextSpan(
-                                  text: isAlreadyPublished
-                                      ? 'Completed'
-                                      : countdownText,
-                                  style: AppTypography.sans(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: isAlreadyPublished
-                                        ? AppColors.statusGreenText
-                                        : AppColors.statusAmberText,
-                                  ),
-                                ),
-                              ],
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: const BoxDecoration(
+                            color: AppColors.white,
+                            borderRadius: AppRadii.pillRadius,
+                          ),
+                          child: Text(
+                            'PUB-04',
+                            style: AppTypography.pixel(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.charcoalInk,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text.rich(
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.fade,
+                      TextSpan(
+                        text: '$scheduledSummary • ',
+                        style: AppTypography.sans(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                          color: AppColors.textSecondary,
+                        ),
+                        children: [
+                          TextSpan(
+                            text: isAlreadyPublished
+                                ? 'Completed'
+                                : countdownText,
+                            style: AppTypography.sans(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: isAlreadyPublished
+                                  ? AppColors.statusGreenText
+                                  : AppColors.statusAmberText,
                             ),
                           ),
                         ],
@@ -401,84 +320,11 @@ class _PublishBridgeScreenState extends ConsumerState<PublishBridgeScreen> {
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(height: 10),
+
+              // ── 3. ACTIVE POST & LINKED ASSET CARD (BORDERLESS ELEVATED) ──
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: const BoxDecoration(
-                  color: AppColors.white,
-                  borderRadius: AppRadii.pillRadius,
-                ),
-                child: Text(
-                  'PUB-04',
-                  style: AppTypography.pixel(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.charcoalInk,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // ── 2B. DRAFTY SYNC HANDOFF BANNER (WHEN PUSHED FROM DRAFTY) ───────
-        if (activePost.isPushedToDrafted) ...[
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: const BoxDecoration(
-              color: AppColors.softWell,
-              borderRadius: AppRadii.subCardRadius,
-            ),
-            child: Row(
-              children: [
-                const DraftedPixelLogo(
-                  size: 20.0,
-                  fillColor: AppColors.white,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Synced from Drafty • Ready for Publish Bridge',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.sans(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.charcoalInk,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: const BoxDecoration(
-                    color: AppColors.white,
-                    borderRadius: AppRadii.pillRadius,
-                  ),
-                  child: Text(
-                    'DRAFTY SYNC',
-                    style: AppTypography.pixel(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.textSecondary,
-                      letterSpacing: 0.4,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-        ],
-
-        // ── 3. ACTIVE POST & LINKED ASSET CARD (BORDERLESS ELEVATED WHITE) ──
-        Container(
-          padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.all(16),
           decoration: const BoxDecoration(
             color: AppColors.white,
             borderRadius: AppRadii.cardRadius,
@@ -923,6 +769,9 @@ class _PublishBridgeScreenState extends ConsumerState<PublishBridgeScreen> {
             ],
           ),
         ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -949,8 +798,8 @@ class _ReadyQueueChip extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 150),
-        constraints: const BoxConstraints(maxWidth: 210),
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+        constraints: const BoxConstraints(maxWidth: 220),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
           color: isSelected ? AppColors.charcoalInk : AppColors.softWell,
           borderRadius: AppRadii.pillRadius,

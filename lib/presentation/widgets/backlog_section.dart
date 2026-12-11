@@ -7,10 +7,13 @@ import '../../core/theme/app_typography.dart';
 import '../../data/models/post.dart';
 import '../../widgets/drafted_logo.dart';
 import '../controllers/calendar_controller.dart';
+import '../screens/post_detail_drawer.dart';
+import 'drafted_toast.dart';
 
-/// Borderless White Backlog Staging Card with `#F5F5F7` `SoftWell` rows
-/// and 1-tap calendar scheduling shortcuts.
-class BacklogSection extends ConsumerWidget {
+/// Borderless White Backlog Staging Card with `#F5F5F7` `SoftWell` rows,
+/// expandable list when >3 items exist, tap-to-inspect details, and 1-tap
+/// calendar scheduling shortcuts.
+class BacklogSection extends ConsumerStatefulWidget {
   final VoidCallback onQuickCaptureTap;
 
   const BacklogSection({
@@ -19,10 +22,18 @@ class BacklogSection extends ConsumerWidget {
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<BacklogSection> createState() => _BacklogSectionState();
+}
+
+class _BacklogSectionState extends ConsumerState<BacklogSection> {
+  bool _showAll = false;
+
+  @override
+  Widget build(BuildContext context) {
     final backlogPosts = ref.watch(backlogPostsProvider);
     final selectedDate = ref.watch(selectedDateProvider);
-    final visibleItems = backlogPosts.take(3).toList();
+    final visibleItems =
+        _showAll ? backlogPosts : backlogPosts.take(3).toList();
 
     return Container(
       padding: const EdgeInsets.all(20),
@@ -81,7 +92,7 @@ class BacklogSection extends ConsumerWidget {
                 color: AppColors.softWell,
                 borderRadius: AppRadii.buttonRadius,
                 child: InkWell(
-                  onTap: onQuickCaptureTap,
+                  onTap: widget.onQuickCaptureTap,
                   borderRadius: AppRadii.buttonRadius,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
@@ -142,28 +153,47 @@ class BacklogSection extends ConsumerWidget {
               _BacklogItemTile(
                 post: visibleItems[i],
                 selectedDate: selectedDate,
+                onTileTap: () {
+                  ref
+                      .read(activeChecklistPostIdProvider.notifier)
+                      .selectPost(visibleItems[i].id);
+                  PostDetailDrawer.show(context, postId: visibleItems[i].id);
+                },
                 onScheduleTap: () {
                   final target = selectedDate;
                   ref
                       .read(postsControllerProvider.notifier)
                       .scheduleBacklogPost(visibleItems[i].id, target);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      backgroundColor: AppColors.charcoalInk,
-                      content: Text(
+                  DraftedToast.show(
+                    context,
+                    message:
                         'Scheduled "${visibleItems[i].title}" onto ${DateFormat('MMM d').format(target)}',
-                        style: AppTypography.jakarta(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                          color: AppColors.white,
-                        ),
-                      ),
-                      behavior: SnackBarBehavior.floating,
-                    ),
+                    isSuccess: true,
                   );
                 },
               ),
             ],
+          if (backlogPosts.length > 3) ...[
+            const SizedBox(height: 10),
+            TextButton(
+              onPressed: () => setState(() => _showAll = !_showAll),
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.charcoalInk,
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                shape: const RoundedRectangleBorder(
+                  borderRadius: AppRadii.buttonRadius,
+                ),
+              ),
+              child: Text(
+                _showAll ? 'Show less' : 'Show all (${backlogPosts.length})',
+                style: AppTypography.pixel(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -173,11 +203,13 @@ class BacklogSection extends ConsumerWidget {
 class _BacklogItemTile extends StatelessWidget {
   final Post post;
   final DateTime selectedDate;
+  final VoidCallback onTileTap;
   final VoidCallback onScheduleTap;
 
   const _BacklogItemTile({
     required this.post,
     required this.selectedDate,
+    required this.onTileTap,
     required this.onScheduleTap,
   });
 
@@ -185,101 +217,100 @@ class _BacklogItemTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final stageText = post.backlogStageLabel ?? post.status.displayLabel;
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-      decoration: const BoxDecoration(
-        color: AppColors.softWell,
+    return Material(
+      color: AppColors.softWell,
+      borderRadius: AppRadii.subCardRadius,
+      child: InkWell(
+        onTap: onTileTap,
         borderRadius: AppRadii.subCardRadius,
-      ),
-      child: Row(
-        children: [
-          const Icon(
-            Icons.drag_indicator_rounded,
-            size: 18,
-            color: AppColors.dragHandle,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  post.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.jakarta(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.charcoalInk,
-                    height: 1.25,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Row(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.white,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        post.formatType.displayLabel,
-                        style: AppTypography.pixel(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.charcoalInk,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Container(
-                      width: 3.5,
-                      height: 3.5,
-                      decoration: const BoxDecoration(
-                        color: AppColors.dotSeparator,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
                     Text(
-                      stageText,
+                      post.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: AppTypography.jakarta(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w500,
-                        color: AppColors.textSecondary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.charcoalInk,
+                        height: 1.25,
                       ),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.white,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            post.formatType.displayLabel,
+                            style: AppTypography.pixel(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.charcoalInk,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          width: 3.5,
+                          height: 3.5,
+                          decoration: const BoxDecoration(
+                            color: AppColors.dotSeparator,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          stageText,
+                          style: AppTypography.jakarta(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ],
-            ),
-          ),
-          Tooltip(
-            message:
-                'Schedule onto ${DateFormat('MMM d').format(selectedDate)}',
-            child: Material(
-              color: AppColors.white,
-              shape: const CircleBorder(),
-              child: InkWell(
-                onTap: onScheduleTap,
-                customBorder: const CircleBorder(),
-                child: const SizedBox(
-                  width: 34,
-                  height: 34,
-                  child: Icon(
-                    Icons.edit_calendar_outlined,
-                    size: 17,
-                    color: AppColors.charcoalInk,
+              ),
+              const SizedBox(width: 8),
+              Tooltip(
+                message:
+                    'Schedule onto ${DateFormat('MMM d').format(selectedDate)}',
+                child: Material(
+                  color: AppColors.white,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    onTap: onScheduleTap,
+                    customBorder: const CircleBorder(),
+                    child: const SizedBox(
+                      width: 34,
+                      height: 34,
+                      child: Icon(
+                        Icons.edit_calendar_outlined,
+                        size: 17,
+                        color: AppColors.charcoalInk,
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

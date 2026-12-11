@@ -142,11 +142,11 @@ void main() {
           container.read(postsControllerProvider).firstWhere((p) => p.id == 1);
       expect(updated.scheduledAt, newSchedule);
 
-      final tMinus3Task = updated.subtaskItems.first;
-      expect(tMinus3Task.relativeOffsetDays, -3);
+      final firstTask = updated.subtaskItems.first;
+      expect(firstTask.relativeOffsetDays, -5);
       expect(
-        computeSubtaskDueDate(updated.scheduledAt!, tMinus3Task.relativeOffsetDays),
-        DateTime(2026, 10, 26, 14, 0),
+        computeSubtaskDueDate(updated.scheduledAt!, firstTask.relativeOffsetDays),
+        DateTime(2026, 10, 24, 14, 0),
       );
     });
   });
@@ -174,7 +174,7 @@ void main() {
       );
 
       final template =
-          DraftedRepository.instance.getChecklistTemplate(FormatType.short_form);
+          DraftedRepository.instance.getChecklistTemplate(FormatType.long_video);
       expect(
         template.any((t) => t.title == 'Custom Sound LUT Check'),
         isTrue,
@@ -190,7 +190,10 @@ void main() {
       final initialBacklog = container.read(backlogPostsProvider);
       expect(initialBacklog.isNotEmpty, isTrue);
 
-      final backlogItem = initialBacklog.first;
+      final backlogItem = initialBacklog.firstWhere(
+        (p) => p.subtaskItems.every((t) => !t.isCompleted),
+        orElse: () => initialBacklog.first,
+      );
       final focused = container.read(focusedMonthProvider);
       final maxDay = DateTime(focused.year, focused.month + 1, 0).day;
       var targetDate = DateTime(focused.year, focused.month, 3);
@@ -224,6 +227,10 @@ void main() {
         container.read(calendarDayPlatformDotsProvider(targetDate)),
         contains(backlogItem.platform),
       );
+      final scheduledItem = container
+          .read(postsControllerProvider)
+          .firstWhere((p) => p.id == backlogItem.id);
+      expect(scheduledItem.progress, 0.0);
 
       // Deleting the scheduled post removes its calendar dot & decrements summary
       container.read(postsControllerProvider.notifier).deletePost(backlogItem.id);

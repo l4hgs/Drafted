@@ -68,3 +68,9 @@ drafted_cache.json
 .env
 .env.*
 !.env.example
+
+# Internal planning & UI design docs (keep docs/screenshots/ tracked)
+docs/BRD_Drafted.md
+docs/Implementation_Drafted.md
+docs/Progress.md
+docs/UI/

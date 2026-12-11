@@ -204,8 +204,19 @@ class _QuickCreateSheetState extends ConsumerState<_QuickCreateSheet> {
   final _hookController = TextEditingController();
 
   late bool _isBacklog = widget.initialIsBacklog;
+  TimeOfDay _selectedTime = const TimeOfDay(hour: 19, minute: 30);
   PlatformType _selectedPlatform = PlatformType.tiktok;
   FormatType _selectedFormat = FormatType.short_form;
+  MilestoneStickerType? _initialSticker;
+  MilestoneStickerType? _selectedSticker;
+
+  @override
+  void initState() {
+    super.initState();
+    final stickers = ref.read(milestoneStickersControllerProvider);
+    _initialSticker = stickers[formatCalendarDateKey(widget.targetDate)];
+    _selectedSticker = _initialSticker;
+  }
 
   @override
   void dispose() {
@@ -214,18 +225,48 @@ class _QuickCreateSheetState extends ConsumerState<_QuickCreateSheet> {
     super.dispose();
   }
 
+  Future<void> _pickTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: _selectedTime,
+    );
+    if (picked != null && mounted) {
+      setState(() => _selectedTime = picked);
+    }
+  }
+
+  bool get _stickerChanged => _selectedSticker != _initialSticker;
+
   void _handleSave() {
     final title = _titleController.text.trim();
-    if (title.isEmpty) return;
+    if (title.isEmpty && !_stickerChanged) return;
 
-    ref.read(postsControllerProvider.notifier).createPost(
-          title: title,
-          platform: _selectedPlatform,
-          formatType: _selectedFormat,
-          hookPreview: _hookController.text,
-          isBacklog: _isBacklog,
-          scheduledAt: widget.targetDate,
-        );
+    if (_stickerChanged) {
+      ref
+          .read(milestoneStickersControllerProvider.notifier)
+          .setSticker(widget.targetDate, _selectedSticker);
+    }
+
+    if (title.isNotEmpty) {
+      final scheduledDateTime = DateTime(
+        widget.targetDate.year,
+        widget.targetDate.month,
+        widget.targetDate.day,
+        _selectedTime.hour,
+        _selectedTime.minute,
+      );
+      final timeLabel = DateFormat('h:mm a').format(scheduledDateTime);
+
+      ref.read(postsControllerProvider.notifier).createPost(
+            title: title,
+            platform: _selectedPlatform,
+            formatType: _selectedFormat,
+            hookPreview: _hookController.text,
+            isBacklog: _isBacklog,
+            scheduledAt: _isBacklog ? null : scheduledDateTime,
+            displayTimeLabel: _isBacklog ? null : timeLabel,
+          );
+    }
 
     Navigator.of(context).pop();
   }
@@ -235,12 +276,20 @@ class _QuickCreateSheetState extends ConsumerState<_QuickCreateSheet> {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     final dateLabel = DateFormat('EEE, MMM d').format(widget.targetDate);
 
+    final hasTitle = _titleController.text.trim().isNotEmpty;
+    final ctaLabel = !hasTitle && _stickerChanged
+        ? (_selectedSticker != null
+            ? 'Save ${_selectedSticker!.label} Sticker'
+            : 'Clear Sticker')
+        : (_isBacklog ? 'Stage in Backlog' : 'Add to $dateLabel');
+
     return Padding(
       padding: EdgeInsets.fromLTRB(24, 16, 24, 24 + bottomInset),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
           Center(
             child: Container(
               width: 40,
@@ -255,15 +304,52 @@ class _QuickCreateSheetState extends ConsumerState<_QuickCreateSheet> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                _isBacklog ? 'Quick Capture Idea' : 'New Slot • $dateLabel',
-                style: AppTypography.sans(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.charcoalInk,
-                  letterSpacing: -0.5,
+              Expanded(
+                child: Text(
+                  _isBacklog ? 'Quick Capture Idea' : 'New Slot • $dateLabel',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.sans(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.charcoalInk,
+                    letterSpacing: -0.5,
+                  ),
                 ),
               ),
+              if (!_isBacklog) ...[
+                Material(
+                  color: AppColors.softWell,
+                  borderRadius: AppRadii.pillRadius,
+                  child: InkWell(
+                    onTap: _pickTime,
+                    borderRadius: AppRadii.pillRadius,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      child: Text(
+                        DateFormat('h:mm a').format(
+                          DateTime(
+                            widget.targetDate.year,
+                            widget.targetDate.month,
+                            widget.targetDate.day,
+                            _selectedTime.hour,
+                            _selectedTime.minute,
+                          ),
+                        ),
+                        style: AppTypography.pixel(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.charcoalInk,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
               Switch.adaptive(
                 value: !_isBacklog,
                 activeTrackColor: AppColors.charcoalInk,
@@ -276,6 +362,7 @@ class _QuickCreateSheetState extends ConsumerState<_QuickCreateSheet> {
           TextField(
             controller: _titleController,
             autofocus: true,
+            onChanged: (_) => setState(() {}),
             style: AppTypography.sans(
               fontSize: 15,
               fontWeight: FontWeight.w600,
@@ -360,6 +447,7 @@ class _QuickCreateSheetState extends ConsumerState<_QuickCreateSheet> {
                 ChoiceChip(
                   label: Text(p.badgeLabel),
                   selected: _selectedPlatform == p,
+                  showCheckmark: false,
                   backgroundColor: AppColors.softWell,
                   selectedColor: AppColors.charcoalInk,
                   side: BorderSide.none,
@@ -392,6 +480,7 @@ class _QuickCreateSheetState extends ConsumerState<_QuickCreateSheet> {
                 ChoiceChip(
                   label: Text(f.displayLabel),
                   selected: _selectedFormat == f,
+                  showCheckmark: false,
                   backgroundColor: AppColors.softWell,
                   selectedColor: AppColors.charcoalInk,
                   side: BorderSide.none,
@@ -406,15 +495,64 @@ class _QuickCreateSheetState extends ConsumerState<_QuickCreateSheet> {
                 ),
             ],
           ),
+          const SizedBox(height: 12),
+          Text(
+            'MILESTONE STICKER (OPTIONAL)',
+            style: AppTypography.pixel(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: AppColors.textMuted,
+              letterSpacing: 0.8,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final sticker in MilestoneStickerType.values)
+                ChoiceChip(
+                  showCheckmark: false,
+                  selected: _selectedSticker == sticker,
+                  backgroundColor: AppColors.softWell,
+                  selectedColor: AppColors.charcoalInk,
+                  side: BorderSide.none,
+                  label: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        sticker.icon,
+                        size: 14,
+                        color: _selectedSticker == sticker
+                            ? AppColors.white
+                            : AppColors.charcoalInk,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(sticker.label),
+                    ],
+                  ),
+                  labelStyle: AppTypography.sans(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: _selectedSticker == sticker
+                        ? AppColors.white
+                        : AppColors.charcoalInk,
+                  ),
+                  onSelected: (_) => setState(() {
+                    _selectedSticker =
+                        _selectedSticker == sticker ? null : sticker;
+                  }),
+                ),
+            ],
+          ),
           const SizedBox(height: 18),
           FilledButton.icon(
             onPressed: _handleSave,
             icon: const Icon(Icons.add_task_rounded, size: 17),
-            label: Text(
-              _isBacklog ? 'Stage in Backlog' : 'Add to $dateLabel',
-            ),
+            label: Text(ctaLabel),
           ),
         ],
+      ),
       ),
     );
   }

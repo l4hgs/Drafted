@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,9 +7,11 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_typography.dart';
+import '../../data/local/local_database.dart';
 import '../../data/models/post.dart';
 import '../../data/models/subtask.dart';
 import '../controllers/calendar_controller.dart';
+import '../widgets/drafted_toast.dart';
 import '../widgets/header_section.dart';
 import '../widgets/pixel_icons.dart';
 
@@ -70,10 +73,19 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
   int? _boundPostId;
   bool _isEditingTitle = false;
   bool _presetSavedFeedback = false;
+  final Set<int> _populatedEmptyPostIds = {};
+
+  Timer? _captionDebounce;
+  Timer? _assetUrlDebounce;
+  int? _pendingCaptionPostId;
+  String? _pendingCaptionText;
+  int? _pendingAssetPostId;
+  String? _pendingAssetUrl;
+  PostsController? _postsNotifier;
 
   /// Collapsible state for the 3 production phases + Metadata Vault.
   final Map<SubtaskPhase, bool> _expandedPhases = {
-    SubtaskPhase.pre_prod: false,
+    SubtaskPhase.pre_prod: true,
     SubtaskPhase.prod: true,
     SubtaskPhase.post_prod: true,
     SubtaskPhase.distro: true,
@@ -99,8 +111,70 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
     _assetUrlController = TextEditingController();
   }
 
+  void _flushPendingMetadataEdits() {
+    _captionDebounce?.cancel();
+    _captionDebounce = null;
+    _assetUrlDebounce?.cancel();
+    _assetUrlDebounce = null;
+
+    final notifier = _postsNotifier;
+    if (notifier == null) return;
+
+    if (_pendingCaptionPostId != null && _pendingCaptionText != null) {
+      final postId = _pendingCaptionPostId!;
+      final caption = _pendingCaptionText!;
+      _pendingCaptionPostId = null;
+      _pendingCaptionText = null;
+      notifier.updatePostDetails(postId, captionText: caption);
+    }
+    if (_pendingAssetPostId != null && _pendingAssetUrl != null) {
+      final postId = _pendingAssetPostId!;
+      final url = _pendingAssetUrl!;
+      _pendingAssetPostId = null;
+      _pendingAssetUrl = null;
+      notifier.updatePostDetails(postId, externalAssetUrl: url);
+    }
+  }
+
+  void _scheduleCaptionSave(int postId, String value) {
+    _pendingCaptionPostId = postId;
+    _pendingCaptionText = value;
+    _captionDebounce?.cancel();
+    _captionDebounce = Timer(const Duration(milliseconds: 500), () {
+      if (!mounted) return;
+      final id = _pendingCaptionPostId;
+      final text = _pendingCaptionText;
+      _pendingCaptionPostId = null;
+      _pendingCaptionText = null;
+      if (id != null && text != null) {
+        ref
+            .read(postsControllerProvider.notifier)
+            .updatePostDetails(id, captionText: text);
+      }
+    });
+  }
+
+  void _scheduleAssetUrlSave(int postId, String value) {
+    _pendingAssetPostId = postId;
+    _pendingAssetUrl = value;
+    _assetUrlDebounce?.cancel();
+    _assetUrlDebounce = Timer(const Duration(milliseconds: 500), () {
+      if (!mounted) return;
+      final id = _pendingAssetPostId;
+      final url = _pendingAssetUrl;
+      _pendingAssetPostId = null;
+      _pendingAssetUrl = null;
+      if (id != null && url != null) {
+        ref
+            .read(postsControllerProvider.notifier)
+            .updatePostDetails(id, externalAssetUrl: url);
+      }
+    });
+  }
+
   @override
   void dispose() {
+    _flushPendingMetadataEdits();
     _titleController.dispose();
     _captionController.dispose();
     _assetUrlController.dispose();
@@ -109,17 +183,83 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
 
   void _syncControllersWithPost(Post post) {
     if (_boundPostId != post.id) {
+      _flushPendingMetadataEdits();
       _boundPostId = post.id;
       _titleController.text = post.title;
-      _captionController.text = post.captionText ??
-          'Clean lines, zero cables. My ultimate solo creator desk setup for 2027. Gear breakdown in bio ⚡';
-      _assetUrlController.text = post.externalAssetUrl ??
-          'https://drive.google.com/drive/folders/desk-setup-cut-final';
+      _captionController.text = post.captionText ?? '';
+      _assetUrlController.text = post.externalAssetUrl ?? '';
     }
   }
 
+  Future<void> _confirmDeletePost(BuildContext context, Post post) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.white,
+        title: Text(
+          'Delete Post?',
+          style: AppTypography.sans(
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
+            color: AppColors.charcoalInk,
+          ),
+        ),
+        content: Text(
+          'Remove "${post.title}" and its production checklist from Drafted?',
+          style: AppTypography.sans(
+            fontSize: 13.5,
+            color: AppColors.textSecondary,
+            height: 1.4,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(
+              'Cancel',
+              style: AppTypography.sans(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(
+              'Delete',
+              style: AppTypography.sans(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+                color: AppColors.error,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    _captionDebounce?.cancel();
+    _assetUrlDebounce?.cancel();
+    _pendingCaptionPostId = null;
+    _pendingCaptionText = null;
+    _pendingAssetPostId = null;
+    _pendingAssetUrl = null;
+
+    ref.read(postsControllerProvider.notifier).deletePost(post.id);
+    if (widget.isModalSheet) {
+      Navigator.of(context).pop();
+    }
+    DraftedToast.show(
+      context,
+      message: 'Deleted "${post.title}"',
+      icon: Icons.delete_outline_rounded,
+    );
+  }
+
   Set<String> _parseActiveTags(Post post) {
-    final raw = post.hashtags ?? '#setup #creator #desksetup #minimalism';
+    final raw = post.hashtags ?? '';
     return raw
         .split(RegExp(r'\s+'))
         .map((e) => e.trim())
@@ -173,13 +313,11 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
     ref.read(selectedDateProvider.notifier).selectDate(updatedDateTime);
 
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Rescheduled to ${DateFormat('MMM d, h:mm a').format(updatedDateTime)} • Relative subtask deadlines shifted.',
-          ),
-          behavior: SnackBarBehavior.floating,
-        ),
+      DraftedToast.show(
+        context,
+        message:
+            'Rescheduled to ${DateFormat('MMM d, h:mm a').format(updatedDateTime)} • Subtask deadlines shifted.',
+        isSuccess: true,
       );
     }
   }
@@ -188,11 +326,10 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
     final rawUrl = _assetUrlController.text.trim();
     final uri = Uri.tryParse(rawUrl);
     if (uri == null || (!uri.hasScheme)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please enter a valid https:// cloud asset URL.'),
-          behavior: SnackBarBehavior.floating,
-        ),
+      DraftedToast.show(
+        context,
+        message: 'Please enter a valid https:// cloud asset URL.',
+        icon: Icons.link_off_rounded,
       );
       return;
     }
@@ -203,20 +340,18 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
         mode: LaunchMode.externalApplication,
       );
       if (!launched && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Opened asset link: $rawUrl'),
-            behavior: SnackBarBehavior.floating,
-          ),
+        DraftedToast.show(
+          context,
+          message: 'Opened asset link: $rawUrl',
+          icon: Icons.open_in_new_rounded,
         );
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Verified cloud asset link: $rawUrl'),
-            behavior: SnackBarBehavior.floating,
-          ),
+        DraftedToast.show(
+          context,
+          message: 'Verified cloud asset link: $rawUrl',
+          icon: Icons.link_rounded,
         );
       }
     }
@@ -308,6 +443,7 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                             'Phase ${phase.phaseNumber}: ${phase.label}',
                           ),
                           selected: selectedPhase == phase,
+                          showCheckmark: false,
                           backgroundColor: AppColors.softWell,
                           selectedColor: AppColors.charcoalInk,
                           side: BorderSide.none,
@@ -343,6 +479,7 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                             offset == 0 ? 'Post Day (T-0)' : 'T${offset}d',
                           ),
                           selected: selectedOffset == offset,
+                          showCheckmark: false,
                           backgroundColor: AppColors.softWell,
                           selectedColor: AppColors.charcoalInk,
                           side: BorderSide.none,
@@ -406,6 +543,7 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
 
   @override
   Widget build(BuildContext context) {
+    _postsNotifier = ref.read(postsControllerProvider.notifier);
     final allPosts = ref.watch(postsControllerProvider);
     if (allPosts.isEmpty) {
       return Center(
@@ -428,6 +566,19 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
         allPosts.first;
 
     _syncControllersWithPost(post);
+
+    // Populate checklist preset once when opening a Drafty-synced `to_shoot`
+    // post that arrived with 0 subtasks, preserving `progress = 0.25`.
+    if (post.status == PostStatus.to_shoot &&
+        post.subtaskItems.isEmpty &&
+        _populatedEmptyPostIds.add(post.id)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ref
+            .read(postsControllerProvider.notifier)
+            .populatePresetSubtasksIfEmpty(post.id);
+      });
+    }
 
     final totalTasks = post.subtaskItems.length;
     final completedTasks =
@@ -467,36 +618,14 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: [
-                        Container(
-                          width: 28,
-                          height: 28,
-                          decoration: BoxDecoration(
-                            color: AppColors.charcoalInk,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            'D',
-                            style: AppTypography.pixel(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.white,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'CHECKLISTS WORKBENCH',
-                          style: AppTypography.pixel(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.textMuted,
-                            letterSpacing: 1.0,
-                          ),
-                        ),
-                      ],
+                    Text(
+                      'CHECKLISTS WORKBENCH',
+                      style: AppTypography.pixel(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textMuted,
+                        letterSpacing: 1.0,
+                      ),
                     ),
                     IconButton(
                       onPressed: () => Navigator.of(context).pop(),
@@ -527,7 +656,7 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
             children: [
               // ── 1. POST HEADER CONTEXT CARD (BORDERLESS WHITE + SOFT SHADOW)
               Container(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.all(16),
                 decoration: const BoxDecoration(
                   color: AppColors.white,
                   borderRadius: AppRadii.cardRadius,
@@ -599,9 +728,9 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 8),
 
-                    // Row 2: Editable Title (SF Sans) + Subtitle
+                    // Row 2: Editable Title (SF Sans)
                     if (_isEditingTitle)
                       TextField(
                         controller: _titleController,
@@ -674,62 +803,98 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                           ],
                         ),
                       ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 10),
+
+                    // Row 3: Target Platforms Section (Single-Row 4-Pill Bar)
                     Text(
-                      'Step-by-step production plan for this post',
-                      style: AppTypography.sans(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color: AppColors.textSecondary,
+                      'TARGET PLATFORMS',
+                      style: AppTypography.pixel(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textMuted,
+                        letterSpacing: 0.9,
                       ),
                     ),
-                    const SizedBox(height: 12),
-
-                    // Row 3: Interactive Platform Selector SoftChips
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
+                    const SizedBox(height: 6),
+                    Row(
                       children: [
-                        for (final p in PlatformType.values)
-                          _PlatformToggleChip(
-                            platform: p,
-                            isSelected: post.effectivePlatforms.contains(p),
-                            onTap: () => ref
-                                .read(postsControllerProvider.notifier)
-                                .togglePlatformOnPost(post.id, p),
+                        for (var i = 0; i < PlatformType.values.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 5),
+                          Expanded(
+                            child: _PlatformToggleChip(
+                              platform: PlatformType.values[i],
+                              isSelected: post.effectivePlatforms
+                                  .contains(PlatformType.values[i]),
+                              onTap: () => ref
+                                  .read(postsControllerProvider.notifier)
+                                  .togglePlatformOnPost(
+                                    post.id,
+                                    PlatformType.values[i],
+                                  ),
+                            ),
                           ),
+                        ],
                       ],
                     ),
-                    const SizedBox(height: 14),
 
-                    // Row 4: Format Selector Pills (Injects Format-Aware Subtasks)
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
+                    const Divider(
+                      height: 16,
+                      thickness: 1,
+                      color: Color(0xFFF4F4F5),
+                    ),
+
+                    // Row 4: Checklist Template Section (Compact 2×2 Grid)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'CHECKLIST TEMPLATE',
+                          style: AppTypography.pixel(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textMuted,
+                            letterSpacing: 0.9,
+                          ),
+                        ),
+                        Text(
+                          'Sets workflow phases',
+                          style: AppTypography.pixel(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    for (final rowFormats in const [
+                      [FormatType.short_form, FormatType.carousel],
+                      [FormatType.long_video, FormatType.brand_deal],
+                    ]) ...[
+                      if (rowFormats.first == FormatType.long_video)
+                        const SizedBox(height: 6),
+                      Row(
                         children: [
-                          for (final format in const [
-                            FormatType.short_form,
-                            FormatType.carousel,
-                            FormatType.brand_deal,
-                            FormatType.long_video,
-                          ]) ...[
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
+                          for (var i = 0; i < rowFormats.length; i++) ...[
+                            if (i > 0) const SizedBox(width: 6),
+                            Expanded(
                               child: _FormatSelectorPill(
-                                format: format,
-                                isSelected: post.formatType == format,
+                                format: rowFormats[i],
+                                taskCount: DraftedRepository.instance
+                                    .getChecklistTemplate(rowFormats[i])
+                                    .length,
+                                isSelected: post.formatType == rowFormats[i],
                                 onTap: () {
+                                  final format = rowFormats[i];
                                   if (post.formatType == format) return;
                                   ref
                                       .read(postsControllerProvider.notifier)
                                       .changeFormatType(post.id, format);
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        'Injected ${format.selectorPillLabel} checklist template!',
-                                      ),
-                                      behavior: SnackBarBehavior.floating,
-                                    ),
+                                  DraftedToast.show(
+                                    context,
+                                    message:
+                                        'Injected ${format.selectorPillLabel} checklist template',
+                                    isSuccess: true,
                                   );
                                 },
                               ),
@@ -737,15 +902,16 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                           ],
                         ],
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 10),
 
               // ── 2. DYNAMIC PROGRESS & STATUS BANNER ────────────────────────
               Container(
-                padding: const EdgeInsets.all(20),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 decoration: const BoxDecoration(
                   color: AppColors.white,
                   borderRadius: AppRadii.cardRadius,
@@ -763,7 +929,7 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                             Text(
                               '$percentInt%',
                               style: AppTypography.pixel(
-                                fontSize: 26,
+                                fontSize: 24,
                                 fontWeight: FontWeight.w700,
                                 color: AppColors.charcoalInk,
                               ),
@@ -772,7 +938,7 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                             Text(
                               'Complete',
                               style: AppTypography.sans(
-                                fontSize: 14,
+                                fontSize: 13.5,
                                 fontWeight: FontWeight.w600,
                                 color: AppColors.textSecondary,
                               ),
@@ -782,7 +948,7 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                         _DynamicStatusPill(status: post.status),
                       ],
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 8),
                     // Clean Progress Bar Track & Fill
                     Container(
                       height: 8,
@@ -805,7 +971,7 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -823,19 +989,21 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                             vertical: 3,
                           ),
                           decoration: BoxDecoration(
-                            color: remainingTasks == 0
+                            color: totalTasks > 0 && remainingTasks == 0
                                 ? AppColors.statusGreenTint
                                 : AppColors.softWell,
                             borderRadius: AppRadii.pillRadius,
                           ),
                           child: Text(
-                            remainingTasks == 0
-                                ? 'All Milestones Done'
-                                : '$remainingTasks ${remainingTasks == 1 ? 'Milestone' : 'Milestones'} Left',
+                            totalTasks == 0
+                                ? '0 Tasks'
+                                : remainingTasks == 0
+                                    ? 'All Milestones Done'
+                                    : '$remainingTasks ${remainingTasks == 1 ? 'Milestone' : 'Milestones'} Left',
                             style: AppTypography.pixel(
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
-                              color: remainingTasks == 0
+                              color: totalTasks > 0 && remainingTasks == 0
                                   ? AppColors.statusGreenText
                                   : AppColors.charcoalInk,
                             ),
@@ -846,7 +1014,7 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 10),
 
               // ── 3. PRODUCTION CHECKLISTS (COLLAPSIBLE PHASES + REORDERABLE) ─
               for (final phase in visiblePhases) ...[
@@ -987,13 +1155,11 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                                                 vertical: 9,
                                               ),
                                             ),
-                                            onChanged: (val) => ref
-                                                .read(postsControllerProvider
-                                                    .notifier)
-                                                .updatePostDetails(
-                                                  post.id,
-                                                  externalAssetUrl: val.trim(),
-                                                ),
+                                              onChanged: (val) =>
+                                                  _scheduleAssetUrlSave(
+                                                post.id,
+                                                val.trim(),
+                                              ),
                                           ),
                                         ),
                                       ],
@@ -1060,14 +1226,12 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                                         Clipboard.setData(
                                           ClipboardData(text: payload),
                                         );
-                                        ScaffoldMessenger.of(context)
-                                            .showSnackBar(
-                                          const SnackBar(
-                                            content: Text(
-                                              'Caption & hashtags copied to clipboard!',
-                                            ),
-                                            behavior: SnackBarBehavior.floating,
-                                          ),
+                                        DraftedToast.show(
+                                          context,
+                                          message:
+                                              'Caption & hashtags copied to clipboard',
+                                          icon: Icons.check_circle_outline_rounded,
+                                          isSuccess: true,
                                         );
                                       },
                                       child: Text(
@@ -1122,12 +1286,7 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                                 ),
                                 onChanged: (val) {
                                   setState(() {});
-                                  ref
-                                      .read(postsControllerProvider.notifier)
-                                      .updatePostDetails(
-                                        post.id,
-                                        captionText: val,
-                                      );
+                                  _scheduleCaptionSave(post.id, val);
                                 },
                               ),
                             ),
@@ -1253,13 +1412,11 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                               }
                             },
                           );
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                'Saved custom checklist preset for ${post.formatType.selectorPillLabel}!',
-                              ),
-                              behavior: SnackBarBehavior.floating,
-                            ),
+                          DraftedToast.show(
+                            context,
+                            message:
+                                'Saved custom checklist preset for ${post.formatType.selectorPillLabel}',
+                            isSuccess: true,
                           );
                         },
                         borderRadius: AppRadii.buttonRadius,
@@ -1290,6 +1447,27 @@ class _PostDetailDrawerState extends ConsumerState<PostDetailDrawer> {
                                 ),
                               ),
                             ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Tooltip(
+                      message: 'Delete Post',
+                      child: Material(
+                        color: AppColors.errorContainer,
+                        borderRadius: AppRadii.buttonRadius,
+                        child: InkWell(
+                          onTap: () => _confirmDeletePost(context, post),
+                          borderRadius: AppRadii.buttonRadius,
+                          child: const SizedBox(
+                            width: 46,
+                            height: 46,
+                            child: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 19,
+                              color: AppColors.error,
+                            ),
                           ),
                         ),
                       ),
@@ -1478,14 +1656,21 @@ class _SubtaskRowItem extends ConsumerWidget {
   });
 
   String _formatRelativeDueDate() {
-    final anchor = post.scheduledAt ?? DateTime.now();
+    final anchor = post.scheduledAt;
+    if (anchor == null) {
+      return subtask.relativeOffsetDays == 0
+          ? 'Post Day'
+          : 'T${subtask.relativeOffsetDays}d';
+    }
     final dueDate = computeSubtaskDueDate(anchor, subtask.relativeOffsetDays);
 
     if (subtask.relativeOffsetDays == 0) {
-      if (subtask.isCompleted) {
-        return '11:20 AM';
+      final timeLabel =
+          post.displayTimeLabel ?? DateFormat('h:mm a').format(anchor);
+      if (isSameCalendarDay(dueDate, DateTime.now())) {
+        return 'Today $timeLabel';
       }
-      return isFirstPendingInPhase ? 'Today 2:00 PM' : 'Today 3:30 PM';
+      return '${DateFormat('MMM d').format(dueDate)} • $timeLabel';
     }
     return DateFormat('MMM d').format(dueDate);
   }
@@ -1617,14 +1802,23 @@ class _SubtaskRowItem extends ConsumerWidget {
 
 class _FormatSelectorPill extends StatelessWidget {
   final FormatType format;
+  final int taskCount;
   final bool isSelected;
   final VoidCallback onTap;
 
   const _FormatSelectorPill({
     required this.format,
+    required this.taskCount,
     required this.isSelected,
     required this.onTap,
   });
+
+  IconData get _formatIcon => switch (format) {
+        FormatType.short_form => Icons.videocam_outlined,
+        FormatType.carousel => Icons.view_carousel_outlined,
+        FormatType.long_video => Icons.movie_outlined,
+        FormatType.brand_deal => Icons.handshake_outlined,
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -1632,18 +1826,57 @@ class _FormatSelectorPill extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
-          color: isSelected ? AppColors.charcoalInk : AppColors.softWell,
-          borderRadius: AppRadii.pillRadius,
-        ),
-        child: Text(
-          format.selectorPillLabel,
-          style: AppTypography.sans(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: isSelected ? AppColors.white : AppColors.charcoalInk,
+          color: isSelected ? AppColors.charcoalInk : AppColors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color:
+                isSelected ? AppColors.charcoalInk : const Color(0xFFE4E4E7),
+            width: 1,
           ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              _formatIcon,
+              size: 15,
+              color: isSelected ? AppColors.white : AppColors.charcoalInk,
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    format.selectorPillLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.sans(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color:
+                          isSelected ? AppColors.white : AppColors.charcoalInk,
+                      height: 1.15,
+                    ),
+                  ),
+                  const SizedBox(height: 1.5),
+                  Text(
+                    '$taskCount ${taskCount == 1 ? 'task' : 'tasks'}',
+                    style: AppTypography.pixel(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w500,
+                      color: isSelected
+                          ? AppColors.white.withValues(alpha: 0.72)
+                          : AppColors.textMuted,
+                      height: 1.1,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1661,6 +1894,13 @@ class _PlatformToggleChip extends StatelessWidget {
     required this.onTap,
   });
 
+  String get _compactLabel => switch (platform) {
+        PlatformType.tiktok => 'TikTok',
+        PlatformType.youtube => 'YouTube',
+        PlatformType.instagram => 'Reels',
+        PlatformType.linkedin => 'LinkedIn',
+      };
+
   @override
   Widget build(BuildContext context) {
     final dotColor = isSelected && platform == PlatformType.tiktok
@@ -1671,32 +1911,38 @@ class _PlatformToggleChip extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
         decoration: BoxDecoration(
           color: isSelected ? AppColors.charcoalInk : AppColors.softWell,
           borderRadius: AppRadii.pillRadius,
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(
-                color: dotColor,
-                shape: BoxShape.circle,
+        alignment: Alignment.center,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: dotColor,
+                  shape: BoxShape.circle,
+                ),
               ),
-            ),
-            const SizedBox(width: 5),
-            Text(
-              platform.badgeLabel,
-              style: AppTypography.sans(
-                fontSize: 11,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                color: isSelected ? AppColors.white : AppColors.textSecondary,
+              const SizedBox(width: 4),
+              Text(
+                _compactLabel,
+                maxLines: 1,
+                softWrap: false,
+                style: AppTypography.sans(
+                  fontSize: 11,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                  color: isSelected ? AppColors.white : AppColors.textSecondary,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

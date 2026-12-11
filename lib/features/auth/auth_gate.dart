@@ -15,7 +15,12 @@ import 'auth_screen.dart';
 /// - When running offline-only / in unit tests (`isSupabaseEnabled == false`):
 ///   routes directly to [CalendarScreen].
 class DraftedAuthGate extends ConsumerStatefulWidget {
-  const DraftedAuthGate({super.key});
+  /// Optional hook invoked on [AppLifecycleState.resumed] in tests to verify
+  /// foreground sync triggering without requiring a live Supabase network client.
+  @visibleForTesting
+  final Future<void> Function()? onResumedSync;
+
+  const DraftedAuthGate({super.key, this.onResumedSync});
 
   @override
   ConsumerState<DraftedAuthGate> createState() => _DraftedAuthGateState();
@@ -52,10 +57,29 @@ class _DraftedAuthGateState extends ConsumerState<DraftedAuthGate>
   }
 
   @override
+  Future<bool> didPushRouteInformation(RouteInformation routeInformation) async {
+    final uri = routeInformation.uri;
+    if ((uri.scheme == 'drafted' && uri.host == 'calendar') ||
+        uri.path == '/calendar') {
+      ref.read(activeNavTabProvider.notifier).selectTab(0);
+      return true;
+    }
+    return super.didPushRouteInformation(routeInformation);
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Auto-pull newly scheduled posts from Drafty whenever the user switches back to Drafted.
-    if (state == AppLifecycleState.resumed && _session != null) {
-      _syncForSession(_session!);
+    if (state != AppLifecycleState.resumed) return;
+    if (widget.onResumedSync != null) {
+      unawaited(widget.onResumedSync!());
+      return;
+    }
+    if (!DraftedRepository.instance.isSupabaseEnabled) return;
+    final activeSession = _session ?? Supabase.instance.client.auth.currentSession;
+    if (activeSession != null) {
+      _session = activeSession;
+      unawaited(_syncForSession(activeSession));
     }
   }
 

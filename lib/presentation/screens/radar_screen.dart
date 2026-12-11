@@ -5,7 +5,9 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_typography.dart';
 import '../../data/models/radar_event.dart';
+import '../../domain/enums/content_enums.dart';
 import '../controllers/calendar_controller.dart';
+import '../widgets/drafted_toast.dart';
 import '../widgets/header_section.dart';
 import '../widgets/pixel_icons.dart';
 
@@ -23,27 +25,27 @@ enum RadarLeadWindow {
   const RadarLeadWindow(this.maxDays, this.shortLabel, this.badgeLabel);
 }
 
-/// Category filter metadata aligned with `RadarEvent.category`.
+/// Category filter metadata aligned with `RadarEvent.category` (single source
+/// of truth shared by both filter chips and opportunity card badges).
 enum RadarCategoryFilter {
-  all('all', 'All', 'All', Icons.auto_awesome_outlined),
-  retail('retail', 'Retail & Shopping', 'Retail & Commerce',
-      Icons.shopping_bag_outlined),
-  tech('tech', 'Tech Launches', 'Tech Milestone', Icons.memory_rounded),
-  popCulture(
-      'pop_culture', 'Pop Culture', 'Pop Culture', Icons.celebration_outlined),
-  gaming('gaming', 'Gaming', 'Gaming', Icons.sports_esports_outlined);
+  all('all', 'All', Icons.radar_rounded),
+  retail('retail', 'Retail & Shopping', Icons.shopping_bag_outlined),
+  tech('tech', 'Tech Launches', Icons.memory_rounded),
+  popCulture('pop_culture', 'Pop Culture', Icons.auto_awesome_outlined),
+  gaming('gaming', 'Gaming', Icons.sports_esports_outlined);
 
   final String key;
-  final String chipLabel;
-  final String cardBadgeLabel;
+  final String label;
   final IconData icon;
 
   const RadarCategoryFilter(
     this.key,
-    this.chipLabel,
-    this.cardBadgeLabel,
+    this.label,
     this.icon,
   );
+
+  String get chipLabel => label;
+  String get cardBadgeLabel => label;
 
   static RadarCategoryFilter fromKey(String key) {
     return RadarCategoryFilter.values.firstWhere(
@@ -77,231 +79,216 @@ class _RadarScreenState extends ConsumerState<RadarScreen> {
   RadarLeadWindow _selectedLead = RadarLeadWindow.all;
   RadarCategoryFilter _selectedCategory = RadarCategoryFilter.all;
 
-  List<RadarEvent> _applyFilters(List<RadarEvent> events) {
-    return events.where((event) {
-      final matchesLead = _selectedLead.maxDays == null ||
-          event.defaultLeadDays <= _selectedLead.maxDays!;
-      final matchesCategory = _selectedCategory == RadarCategoryFilter.all ||
-          event.category == _selectedCategory.key;
-      return matchesLead && matchesCategory;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(radarControllerProvider.notifier).markAllRead();
+    });
+  }
+
+  /// Filters out expired past events (`daysRemaining < 0`) and applies the
+  /// active Lead Window filter (`3D`, `7D`, `14D`, `All`) using real calendar
+  /// days remaining, sorted chronologically ascending.
+  List<RadarEvent> _applyLeadWindow(List<RadarEvent> events) {
+    final filtered = events.where((event) {
+      final days = event.daysRemaining();
+      if (days < 0) return false;
+      return _selectedLead.maxDays == null || days <= _selectedLead.maxDays!;
     }).toList();
+    filtered.sort((a, b) => a.date.compareTo(b.date));
+    return filtered;
   }
 
-  void _handleConvertToDraft(BuildContext context, RadarEvent event) {
-    ref.read(radarControllerProvider.notifier).convertToDraft(event.id);
-
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        backgroundColor: AppColors.charcoalInk,
-        behavior: SnackBarBehavior.floating,
-        shape: const RoundedRectangleBorder(
-          borderRadius: AppRadii.buttonRadius,
-        ),
-        content: Text(
-          'Draft queued for ${DateFormat('MMM d').format(event.date)}',
-          style: AppTypography.sans(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            color: AppColors.white,
-          ),
-        ),
-        action: SnackBarAction(
-          label: 'View on Calendar',
-          textColor: AppColors.statusGreen,
-          onPressed: () {
-            ref.read(selectedDateProvider.notifier).selectDate(event.date);
-            ref
-                .read(focusedMonthProvider.notifier)
-                .setFocusedMonth(event.date);
-            ref.read(activeNavTabProvider.notifier).selectTab(0);
-          },
-        ),
-      ),
-    );
+  List<RadarEvent> _applyCategory(List<RadarEvent> leadFiltered) {
+    if (_selectedCategory == RadarCategoryFilter.all) return leadFiltered;
+    return leadFiltered
+        .where((event) => event.category == _selectedCategory.key)
+        .toList();
   }
 
-  void _openAddCustomModal(BuildContext context) {
+  void _openConvertToDraftModal(BuildContext context, RadarEvent event) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: AppColors.white,
-      builder: (_) => const _AddCustomRadarSheet(),
+      builder: (_) => _ConvertToDraftSheet(
+        event: event,
+        onConfirm: (platform, format, time) {
+          ref.read(radarControllerProvider.notifier).convertToDraft(
+                event.id,
+                platform: platform,
+                formatType: format,
+                targetTime: time,
+              );
+
+          if (!context.mounted) return;
+          DraftedToast.show(
+            context,
+            message: 'Draft queued for ${DateFormat('MMM d').format(event.date)}',
+            isSuccess: true,
+            actionLabel: 'View on Calendar',
+            onAction: () {
+              ref.read(selectedDateProvider.notifier).selectDate(event.date);
+              ref
+                  .read(focusedMonthProvider.notifier)
+                  .setFocusedMonth(event.date);
+              ref.read(activeNavTabProvider.notifier).selectTab(0);
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  void _handleDismissEvent(BuildContext context, RadarEvent event) {
+    ref.read(radarControllerProvider.notifier).deleteEvent(event.id);
+    DraftedToast.show(
+      context,
+      message: 'Dismissed "${event.title}"',
+      actionLabel: 'Undo',
+      onAction: () =>
+          ref.read(radarControllerProvider.notifier).restoreEvent(event),
+    );
+  }
+
+  void _openAddOrEditModal(BuildContext context, {RadarEvent? initialEvent}) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.white,
+      builder: (_) => _AddCustomRadarSheet(initialEvent: initialEvent),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final allEvents = ref.watch(radarControllerProvider);
-    final filteredEvents = _applyFilters(allEvents);
+    final leadFilteredEvents = _applyLeadWindow(allEvents);
+    final filteredEvents = _applyCategory(leadFilteredEvents);
 
-    final topInset =
-        MediaQuery.paddingOf(context).top + HeaderSection.contentHeight + 12;
+    final headerBottom =
+        MediaQuery.paddingOf(context).top + HeaderSection.contentHeight;
 
-    return ListView(
-      physics: const BouncingScrollPhysics(),
-      padding: EdgeInsets.fromLTRB(20, topInset, 20, 120),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // ── 1. RADAR CONTROL CANVAS HEADER ──────────────────────────────────
+        // ── 1. ANCHORED FILTER BAR (PINNED BENEATH "TREND RADAR" HEADER) ────
         Container(
-          padding: const EdgeInsets.all(16),
+          padding: EdgeInsets.fromLTRB(20, headerBottom + 8, 20, 12),
           decoration: const BoxDecoration(
             color: AppColors.white,
-            borderRadius: AppRadii.cardRadius,
-            boxShadow: AppColors.elevatedCardShadow,
+            border: Border(
+              bottom: BorderSide(color: Color(0xFFE4E4E7), width: 1),
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              // Title & Bolt Icon
+              // Row 1: LEAD WINDOW + Active Window Pill + Compact "+ Custom" CTA
               Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'LEAD WINDOW',
+                        style: AppTypography.pixel(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textMuted,
+                          letterSpacing: 0.9,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2.5,
+                        ),
+                        decoration: const BoxDecoration(
+                          color: AppColors.softWell,
+                          borderRadius: AppRadii.pillRadius,
+                        ),
+                        child: Text(
+                          _selectedLead.badgeLabel,
+                          style: AppTypography.pixel(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.charcoalInk,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Material(
+                    color: AppColors.charcoalInk,
+                    borderRadius: AppRadii.pillRadius,
+                    child: InkWell(
+                      onTap: () => _openAddOrEditModal(context),
+                      borderRadius: AppRadii.pillRadius,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Container(
-                              width: 32,
-                              height: 32,
-                              decoration: BoxDecoration(
-                                color: AppColors.charcoalInk,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              alignment: Alignment.center,
-                              child: const PixelIcon(
-                                PixelGlyph.radar,
-                                size: 17,
-                                color: AppColors.white,
-                              ),
+                            const PixelIcon(
+                              PixelGlyph.plus,
+                              size: 11,
+                              color: AppColors.white,
                             ),
-                            const SizedBox(width: 10),
-                            Flexible(
-                              child: Text(
-                                'Creative Radar',
-                                style: AppTypography.sans(
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppColors.charcoalInk,
-                                  letterSpacing: -0.6,
-                                ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Custom',
+                              style: AppTypography.pixel(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.white,
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 4),
-                        Padding(
-                          padding: const EdgeInsets.only(left: 42),
-                          child: Text(
-                            'Curated trends & upcoming content milestones',
-                            style: AppTypography.sans(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w500,
-                              color: AppColors.textSecondary,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: const BoxDecoration(
-                      color: AppColors.softWell,
-                      shape: BoxShape.circle,
-                    ),
-                    alignment: Alignment.center,
-                    child: const Icon(
-                      Icons.bolt_rounded,
-                      size: 18,
-                      color: AppColors.charcoalInk,
+                      ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
 
-              // Lead Window Segmented Control
+              // Row 2: Lead Window Segmented Pill Bar
               Container(
-                padding: const EdgeInsets.only(top: 10),
+                padding: const EdgeInsets.all(4),
                 decoration: const BoxDecoration(
-                  border: Border(
-                    top: BorderSide(color: AppColors.softWell),
-                  ),
+                  color: AppColors.softWell,
+                  borderRadius: AppRadii.pillRadius,
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                child: Row(
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'LEAD WINDOW',
-                          style: AppTypography.pixel(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.textMuted,
-                            letterSpacing: 0.9,
-                          ),
+                    for (final window in const [
+                      RadarLeadWindow.days14,
+                      RadarLeadWindow.days7,
+                      RadarLeadWindow.days3,
+                      RadarLeadWindow.all,
+                    ])
+                      Expanded(
+                        child: _LeadWindowPill(
+                          label: window.shortLabel,
+                          isSelected: _selectedLead == window,
+                          onTap: () => setState(() => _selectedLead = window),
                         ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 3,
-                          ),
-                          decoration: const BoxDecoration(
-                            color: AppColors.softWell,
-                            borderRadius: AppRadii.pillRadius,
-                          ),
-                          child: Text(
-                            _selectedLead.badgeLabel,
-                            style: AppTypography.pixel(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.charcoalInk,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: const BoxDecoration(
-                        color: AppColors.softWell,
-                        borderRadius: AppRadii.pillRadius,
                       ),
-                      child: Row(
-                        children: [
-                          for (final window in const [
-                            RadarLeadWindow.days14,
-                            RadarLeadWindow.days7,
-                            RadarLeadWindow.days3,
-                            RadarLeadWindow.all,
-                          ])
-                            Expanded(
-                              child: _LeadWindowPill(
-                                label: window.shortLabel,
-                                isSelected: _selectedLead == window,
-                                onTap: () =>
-                                    setState(() => _selectedLead = window),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
                   ],
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 10),
 
-              // Category Filter Chips (Horizontal Scrollable Row)
+              // Row 3: Category Filter Chips (Horizontal Scrollable Row)
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
@@ -312,8 +299,8 @@ class _RadarScreenState extends ConsumerState<RadarScreen> {
                         child: _CategoryFilterPill(
                           category: category,
                           count: category == RadarCategoryFilter.all
-                              ? allEvents.length
-                              : allEvents
+                              ? leadFilteredEvents.length
+                              : leadFilteredEvents
                                   .where((e) => e.category == category.key)
                                   .length,
                           isSelected: _selectedCategory == category,
@@ -328,106 +315,123 @@ class _RadarScreenState extends ConsumerState<RadarScreen> {
             ],
           ),
         ),
-        const SizedBox(height: 14),
 
-        // ── 2. SECTION STAGE CALLOUT ────────────────────────────────────────
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        // ── 2. SCROLLABLE OPPORTUNITY FEED (SLIDES UNDER ANCHORED BAR) ──────
+        Expanded(
+          child: ListView(
+            physics: const BouncingScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 120),
             children: [
-              Row(
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: const BoxDecoration(
-                      color: AppColors.statusGreen,
-                      shape: BoxShape.circle,
+              // Section Stage Callout
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: const BoxDecoration(
+                            color: AppColors.statusGreen,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'UPCOMING OPPORTUNITIES',
+                          style: AppTypography.pixel(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textSecondary,
+                            letterSpacing: 0.9,
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'UPCOMING OPPORTUNITIES',
-                    style: AppTypography.pixel(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.textSecondary,
-                      letterSpacing: 0.9,
+                    Text(
+                      '${filteredEvents.length} ${filteredEvents.length == 1 ? 'signal' : 'signals'}',
+                      style: AppTypography.pixel(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.textMuted,
+                      ),
                     ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // Upcoming Event Feed
+              if (filteredEvents.isEmpty)
+                _EmptyRadarState(
+                  onResetFilters: () => setState(() {
+                    _selectedLead = RadarLeadWindow.all;
+                    _selectedCategory = RadarCategoryFilter.all;
+                  }),
+                )
+              else
+                for (var i = 0; i < filteredEvents.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 14),
+                  _RadarEventCard(
+                    event: filteredEvents[i],
+                    onConvertTap: () =>
+                        _openConvertToDraftModal(context, filteredEvents[i]),
+                    onEditTap: () => _openAddOrEditModal(
+                      context,
+                      initialEvent: filteredEvents[i],
+                    ),
+                    onDismissTap: () =>
+                        _handleDismissEvent(context, filteredEvents[i]),
                   ),
                 ],
-              ),
-              Text(
-                '${filteredEvents.length} ${filteredEvents.length == 1 ? 'signal' : 'signals'}',
-                style: AppTypography.pixel(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w500,
-                  color: AppColors.textMuted,
+              const SizedBox(height: 16),
+
+              // Add Custom Trend Opportunity Bar
+              Material(
+                color: AppColors.softWell,
+                borderRadius: AppRadii.cardRadius,
+                child: InkWell(
+                  onTap: () => _openAddOrEditModal(context),
+                  borderRadius: AppRadii.cardRadius,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 16,
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: AppColors.charcoalInk,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          alignment: Alignment.center,
+                          child: const PixelIcon(
+                            PixelGlyph.plus,
+                            size: 14,
+                            color: AppColors.white,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Text(
+                          '+ Add Custom Trend Opportunity',
+                          style: AppTypography.pixel(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.charcoalInk,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ],
-          ),
-        ),
-        const SizedBox(height: 12),
-
-        // ── 3. UPCOMING EVENT FEED ──────────────────────────────────────────
-        if (filteredEvents.isEmpty)
-          _EmptyRadarState(
-            onResetFilters: () => setState(() {
-              _selectedLead = RadarLeadWindow.all;
-              _selectedCategory = RadarCategoryFilter.all;
-            }),
-          )
-        else
-          for (var i = 0; i < filteredEvents.length; i++) ...[
-            if (i > 0) const SizedBox(height: 14),
-            _RadarEventCard(
-              event: filteredEvents[i],
-              onConvertTap: () =>
-                  _handleConvertToDraft(context, filteredEvents[i]),
-            ),
-          ],
-        const SizedBox(height: 16),
-
-        // ── 4. ADD CUSTOM TREND OPPORTUNITY BAR ─────────────────────────────
-        Material(
-          color: AppColors.softWell,
-          borderRadius: AppRadii.cardRadius,
-          child: InkWell(
-            onTap: () => _openAddCustomModal(context),
-            borderRadius: AppRadii.cardRadius,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Container(
-                    width: 30,
-                    height: 30,
-                    decoration: BoxDecoration(
-                      color: AppColors.charcoalInk,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    alignment: Alignment.center,
-                    child: const PixelIcon(
-                      PixelGlyph.plus,
-                      size: 14,
-                      color: AppColors.white,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    '+ Add Custom Trend Opportunity',
-                    style: AppTypography.pixel(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.charcoalInk,
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ),
         ),
       ],
@@ -509,17 +513,14 @@ class _CategoryFilterPill extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(
-                color: isSelected ? AppColors.white : category.accentDot,
-                shape: BoxShape.circle,
-              ),
+            Icon(
+              category.icon,
+              size: 14,
+              color: isSelected ? AppColors.white : category.accentDot,
             ),
             const SizedBox(width: 6),
             Text(
-              category.chipLabel,
+              category.label,
               style: AppTypography.sans(
                 fontSize: 12,
                 fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
@@ -554,16 +555,22 @@ class _CategoryFilterPill extends StatelessWidget {
 class _RadarEventCard extends StatelessWidget {
   final RadarEvent event;
   final VoidCallback onConvertTap;
+  final VoidCallback onEditTap;
+  final VoidCallback onDismissTap;
 
   const _RadarEventCard({
     required this.event,
     required this.onConvertTap,
+    required this.onEditTap,
+    required this.onDismissTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final categoryMeta = RadarCategoryFilter.fromKey(event.category);
-    final isUrgent = event.defaultLeadDays <= 14;
+    final daysLeft = event.daysRemaining();
+    final isUrgent = daysLeft <= 7;
+    final countdownText = event.dynamicCountdownLabel();
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -575,72 +582,126 @@ class _RadarEventCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Top Row: SoftChip Category Pill + Lead Countdown Pill
+          // Top Row: Single-line Category Pill + Lead Countdown Pill + Edit/Dismiss
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: const BoxDecoration(
-                  color: AppColors.softWell,
-                  borderRadius: AppRadii.pillRadius,
-                ),
+              Expanded(
                 child: Row(
-                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      categoryMeta.icon,
-                      size: 13.5,
-                      color: categoryMeta.accentDot,
+                    Flexible(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 4.5,
+                        ),
+                        decoration: const BoxDecoration(
+                          color: AppColors.softWell,
+                          borderRadius: AppRadii.pillRadius,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              categoryMeta.icon,
+                              size: 13,
+                              color: categoryMeta.accentDot,
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                categoryMeta.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTypography.sans(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.charcoalInk,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                     const SizedBox(width: 6),
-                    Text(
-                      categoryMeta.cardBadgeLabel,
-                      style: AppTypography.sans(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.charcoalInk,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isUrgent
+                            ? AppColors.statusAmberTint
+                            : AppColors.softWell,
+                        borderRadius: AppRadii.pillRadius,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 5.5,
+                            height: 5.5,
+                            decoration: BoxDecoration(
+                              color: isUrgent
+                                  ? AppColors.statusAmber
+                                  : AppColors.textMuted,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            '${event.defaultLeadDays}D LEAD • $countdownText',
+                            maxLines: 1,
+                            style: AppTypography.pixel(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: isUrgent
+                                  ? AppColors.statusAmberText
+                                  : AppColors.textSecondary,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
                 ),
               ),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: isUrgent
-                      ? AppColors.statusAmberTint
-                      : AppColors.softWell,
-                  borderRadius: AppRadii.pillRadius,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        color: isUrgent
-                            ? AppColors.statusAmber
-                            : AppColors.textMuted,
-                        shape: BoxShape.circle,
+              const SizedBox(width: 4),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Tooltip(
+                    message: 'Edit signal',
+                    child: InkWell(
+                      onTap: onEditTap,
+                      borderRadius: BorderRadius.circular(8),
+                      child: const Padding(
+                        padding: EdgeInsets.all(4),
+                        child: Icon(
+                          Icons.edit_outlined,
+                          size: 15.5,
+                          color: AppColors.textMuted,
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '${event.defaultLeadDays}D LEAD • ${event.countdownLabel}',
-                      style: AppTypography.pixel(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: isUrgent
-                            ? AppColors.statusAmberText
-                            : AppColors.textSecondary,
+                  ),
+                  Tooltip(
+                    message: 'Dismiss signal',
+                    child: InkWell(
+                      onTap: onDismissTap,
+                      borderRadius: BorderRadius.circular(8),
+                      child: const Padding(
+                        padding: EdgeInsets.all(4),
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 15.5,
+                          color: AppColors.textMuted,
+                        ),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -779,9 +840,11 @@ class _EmptyRadarState extends StatelessWidget {
   }
 }
 
-/// Minimalist bottom sheet modal for adding a custom trend signal (`Task 2.2`).
+/// Minimalist bottom sheet modal for adding or editing a Radar signal.
 class _AddCustomRadarSheet extends ConsumerStatefulWidget {
-  const _AddCustomRadarSheet();
+  final RadarEvent? initialEvent;
+
+  const _AddCustomRadarSheet({this.initialEvent});
 
   @override
   ConsumerState<_AddCustomRadarSheet> createState() =>
@@ -789,12 +852,19 @@ class _AddCustomRadarSheet extends ConsumerStatefulWidget {
 }
 
 class _AddCustomRadarSheetState extends ConsumerState<_AddCustomRadarSheet> {
-  final _titleController = TextEditingController();
-  final _notesController = TextEditingController();
+  late final TextEditingController _titleController =
+      TextEditingController(text: widget.initialEvent?.title ?? '');
+  late final TextEditingController _notesController =
+      TextEditingController(text: widget.initialEvent?.description ?? '');
 
-  RadarCategoryFilter _category = RadarCategoryFilter.tech;
-  DateTime _targetDate = DateTime.now().add(const Duration(days: 14));
-  int _leadDays = 14;
+  late RadarCategoryFilter _category = widget.initialEvent != null
+      ? RadarCategoryFilter.fromKey(widget.initialEvent!.category)
+      : RadarCategoryFilter.tech;
+  late DateTime _targetDate = widget.initialEvent?.date ??
+      DateTime.now().add(const Duration(days: 14));
+  late int _leadDays = widget.initialEvent?.defaultLeadDays ?? 14;
+
+  bool get _isEditing => widget.initialEvent != null;
 
   @override
   void dispose() {
@@ -819,30 +889,33 @@ class _AddCustomRadarSheetState extends ConsumerState<_AddCustomRadarSheet> {
     final title = _titleController.text.trim();
     if (title.isEmpty) return;
 
-    ref.read(radarControllerProvider.notifier).addCustomEvent(
-          title: title,
-          targetDate: _targetDate,
-          leadDays: _leadDays,
-          notes: _notesController.text,
-          category: _category.key,
-        );
+    final notifier = ref.read(radarControllerProvider.notifier);
+    if (_isEditing) {
+      notifier.updateEvent(
+        id: widget.initialEvent!.id,
+        title: title,
+        targetDate: _targetDate,
+        leadDays: _leadDays,
+        notes: _notesController.text,
+        category: _category.key,
+      );
+    } else {
+      notifier.addCustomEvent(
+        title: title,
+        targetDate: _targetDate,
+        leadDays: _leadDays,
+        notes: _notesController.text,
+        category: _category.key,
+      );
+    }
 
     Navigator.of(context).pop();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: AppColors.charcoalInk,
-        behavior: SnackBarBehavior.floating,
-        shape:
-            const RoundedRectangleBorder(borderRadius: AppRadii.buttonRadius),
-        content: Text(
-          'Pinned "$title" to Creative Radar',
-          style: AppTypography.sans(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            color: AppColors.white,
-          ),
-        ),
-      ),
+    DraftedToast.show(
+      context,
+      message: _isEditing
+          ? 'Updated "$title"'
+          : 'Pinned "$title" to Creative Radar',
+      isSuccess: true,
     );
   }
 
@@ -889,7 +962,7 @@ class _AddCustomRadarSheetState extends ConsumerState<_AddCustomRadarSheet> {
                     ),
                     const SizedBox(width: 10),
                     Text(
-                      'New Radar Signal',
+                      _isEditing ? 'Edit Radar Signal' : 'New Radar Signal',
                       style: AppTypography.sans(
                         fontSize: 19,
                         fontWeight: FontWeight.w700,
@@ -975,6 +1048,7 @@ class _AddCustomRadarSheetState extends ConsumerState<_AddCustomRadarSheet> {
                   ChoiceChip(
                     label: Text(cat.chipLabel),
                     selected: _category == cat,
+                    showCheckmark: false,
                     backgroundColor: AppColors.softWell,
                     selectedColor: AppColors.charcoalInk,
                     side: BorderSide.none,
@@ -1063,6 +1137,7 @@ class _AddCustomRadarSheetState extends ConsumerState<_AddCustomRadarSheet> {
                             ChoiceChip(
                               label: Text('${days}d'),
                               selected: _leadDays == days,
+                              showCheckmark: false,
                               backgroundColor: AppColors.softWell,
                               selectedColor: AppColors.charcoalInk,
                               side: BorderSide.none,
@@ -1132,7 +1207,214 @@ class _AddCustomRadarSheetState extends ConsumerState<_AddCustomRadarSheet> {
                 size: 17,
                 color: AppColors.white,
               ),
-              label: const Text('Pin to Radar Engine'),
+              label: Text(
+                _isEditing ? 'Save Signal Changes' : 'Pin to Radar Engine',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Lightweight 1-tap Platform, Format & Time confirmation sheet shown before
+/// converting a [RadarEvent] into a scheduled calendar draft.
+class _ConvertToDraftSheet extends StatefulWidget {
+  final RadarEvent event;
+  final void Function(
+    PlatformType platform,
+    FormatType format,
+    TimeOfDay targetTime,
+  ) onConfirm;
+
+  const _ConvertToDraftSheet({
+    required this.event,
+    required this.onConfirm,
+  });
+
+  @override
+  State<_ConvertToDraftSheet> createState() => _ConvertToDraftSheetState();
+}
+
+class _ConvertToDraftSheetState extends State<_ConvertToDraftSheet> {
+  late PlatformType _platform =
+      RadarController.suggestedPlatformForCategory(widget.event.category);
+  late FormatType _format =
+      RadarController.suggestedFormatForCategory(widget.event.category);
+  TimeOfDay _targetTime = const TimeOfDay(hour: 15, minute: 0);
+
+  Future<void> _pickTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: _targetTime,
+    );
+    if (picked != null && mounted) {
+      setState(() => _targetTime = picked);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dateLabel = DateFormat('EEE, MMM d').format(widget.event.date);
+    final timeLabel = DateFormat('h:mm a').format(
+      DateTime(
+        widget.event.date.year,
+        widget.event.date.month,
+        widget.event.date.day,
+        _targetTime.hour,
+        _targetTime.minute,
+      ),
+    );
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: const BoxDecoration(
+                  color: AppColors.outlineVariant,
+                  borderRadius: AppRadii.pillRadius,
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Queue to Calendar',
+                        style: AppTypography.sans(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.charcoalInk,
+                          letterSpacing: -0.4,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        widget.event.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.sans(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Material(
+                  color: AppColors.softWell,
+                  borderRadius: AppRadii.pillRadius,
+                  child: InkWell(
+                    onTap: _pickTime,
+                    borderRadius: AppRadii.pillRadius,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      child: Text(
+                        '$dateLabel • $timeLabel',
+                        style: AppTypography.pixel(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.charcoalInk,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'PLATFORM',
+              style: AppTypography.pixel(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textMuted,
+                letterSpacing: 0.8,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final p in PlatformType.values)
+                  ChoiceChip(
+                    label: Text(p.badgeLabel),
+                    selected: _platform == p,
+                    showCheckmark: false,
+                    backgroundColor: AppColors.softWell,
+                    selectedColor: AppColors.charcoalInk,
+                    side: BorderSide.none,
+                    labelStyle: AppTypography.sans(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color:
+                          _platform == p ? AppColors.white : AppColors.charcoalInk,
+                    ),
+                    onSelected: (_) => setState(() => _platform = p),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'FORMAT TEMPLATE',
+              style: AppTypography.pixel(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textMuted,
+                letterSpacing: 0.8,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final f in FormatType.values)
+                  ChoiceChip(
+                    label: Text(f.displayLabel),
+                    selected: _format == f,
+                    showCheckmark: false,
+                    backgroundColor: AppColors.softWell,
+                    selectedColor: AppColors.charcoalInk,
+                    side: BorderSide.none,
+                    labelStyle: AppTypography.sans(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color:
+                          _format == f ? AppColors.white : AppColors.charcoalInk,
+                    ),
+                    onSelected: (_) => setState(() => _format = f),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.of(context).pop();
+                widget.onConfirm(_platform, _format, _targetTime);
+              },
+              icon: const Icon(Icons.add_task_rounded, size: 17),
+              label: Text('Add Draft to $dateLabel'),
             ),
           ],
         ),

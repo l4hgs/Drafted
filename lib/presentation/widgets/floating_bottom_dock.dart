@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_typography.dart';
+import '../../domain/enums/content_enums.dart';
 import '../controllers/calendar_controller.dart';
 import 'pixel_icons.dart';
 
@@ -21,10 +22,12 @@ class FloatingBottomDock extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final activeTab = ref.watch(activeNavTabProvider);
-    final summary = ref.watch(pipelineSummaryProvider);
+    final allPosts = ref.watch(postsControllerProvider);
     final radarEvents = ref.watch(radarControllerProvider);
-    final publishBadgeCount = summary.ready;
-    final hasUnconvertedRadar = radarEvents.any((e) => !e.isConvertedToDraft);
+    final publishBadgeCount =
+        allPosts.where((p) => p.status == PostStatus.ready).length;
+    final hasUnreadRadar =
+        radarEvents.any((e) => e.isUnread && !e.isConvertedToDraft);
 
     return SafeArea(
       top: false,
@@ -86,6 +89,7 @@ class FloatingBottomDock extends ConsumerWidget {
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 6),
                           child: GestureDetector(
+                            key: const ValueKey('center_add_fab'),
                             onTap: onCenterAddTap,
                             child: Container(
                               width: 44,
@@ -111,7 +115,7 @@ class FloatingBottomDock extends ConsumerWidget {
                             glyph: PixelGlyph.radar,
                             label: 'Radar',
                             isSelected: activeTab == 2,
-                            showUnreadDot: hasUnconvertedRadar,
+                            showUnreadDot: hasUnreadRadar,
                             onTap: () => ref
                                 .read(activeNavTabProvider.notifier)
                                 .selectTab(2),

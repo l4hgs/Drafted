@@ -28,6 +28,11 @@ class Post {
   final bool isPushedToDrafted;
   final List<Subtask> subtaskItems;
 
+  /// Returns `true` if [id] falls within Drafty's deterministic 12-digit
+  /// numeric ID range (`100000000000`–`999999999999`).
+  static bool isDraftyPostId(int id) =>
+      id >= 100000000000 && id <= 999999999999;
+
   Post({
     this.id = 0,
     required this.title,
@@ -45,9 +50,10 @@ class Post {
     this.captionText,
     this.hashtags,
     this.externalAssetUrl,
-    this.isPushedToDrafted = false,
+    bool isPushedToDrafted = false,
     this.subtaskItems = const [],
-  }) : platforms = List<PlatformType>.unmodifiable(platforms ?? [platform]);
+  })  : platforms = List<PlatformType>.unmodifiable(platforms ?? [platform]),
+        isPushedToDrafted = isPushedToDrafted || isDraftyPostId(id);
 
   /// Effective list of platforms to display as pills/dots.
   List<PlatformType> get effectivePlatforms =>
@@ -119,8 +125,7 @@ class Post {
         'caption_text': captionText,
         'hashtags': hashtags,
         'external_asset_url': externalAssetUrl,
-        if (includeSubtasks || isPushedToDrafted)
-          'is_pushed_to_drafted': isPushedToDrafted,
+        if (includeSubtasks) 'is_pushed_to_drafted': isPushedToDrafted,
         if (includeSubtasks)
           'subtasks': subtaskItems.map((t) => t.toJson()).toList(),
       };

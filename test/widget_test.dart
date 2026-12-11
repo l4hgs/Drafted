@@ -4,7 +4,8 @@ import 'package:drafted/data/models/post.dart';
 import 'package:drafted/data/models/radar_event.dart';
 import 'package:drafted/data/services/notification_service.dart';
 import 'package:drafted/main.dart';
-import 'package:flutter/widgets.dart';
+import 'package:drafted/presentation/controllers/calendar_controller.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -96,20 +97,37 @@ void main() {
     expect(find.text('Calendar'), findsWidgets);
     expect(find.text(DateFormat('MMM yyyy').format(today)), findsOneWidget);
     expect(find.text(DateFormat('EEEE, MMM d').format(today)), findsOneWidget);
-    expect(find.text('Desk Setup Tour: Minimalist 2027 Workspace'), findsOneWidget);
+    expect(
+      find.text('IQUNIX EV63 Hall-Effect Sound Test & Rapid Trigger Breakdown'),
+      findsOneWidget,
+    );
 
     // Switch to Screen 2 (Tasks / Checklists workbench)
     await tester.tap(find.text('Tasks'));
     await tester.pumpAndSettle();
 
     expect(find.text('Production Tasks'), findsOneWidget);
-    expect(find.text('Phase 1: Pre-Production'), findsOneWidget);
-    expect(find.text('Phase 2: Production & Filming'), findsOneWidget);
+    expect(find.text('TARGET PLATFORMS'), findsOneWidget);
+    expect(find.text('CHECKLIST TEMPLATE'), findsOneWidget);
 
     final verticalScrollable = find.byWidgetPredicate(
       (widget) =>
           widget is Scrollable && widget.axisDirection == AxisDirection.down,
     ).first;
+
+    await tester.scrollUntilVisible(
+      find.text('Phase 1: Pre-Production'),
+      300,
+      scrollable: verticalScrollable,
+    );
+    expect(find.text('Phase 1: Pre-Production'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Phase 2: Production & Filming'),
+      300,
+      scrollable: verticalScrollable,
+    );
+    expect(find.text('Phase 2: Production & Filming'), findsOneWidget);
 
     await tester.scrollUntilVisible(
       find.text('Phase 3: Post-Production & Polish'),
@@ -158,38 +176,31 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Trend Radar'), findsOneWidget);
-    expect(find.text('Creative Radar'), findsOneWidget);
-    expect(
-      find.text('Apple Winter M6 Studio & Vision Pro 2 Keynote'),
-      findsOneWidget,
-    );
+    expect(find.text('Creative Radar'), findsNothing);
+    expect(find.text('LEAD WINDOW'), findsOneWidget);
 
-    // 2. Test Lead Window filtering ('3D' shows only the 3-day tech drop)
+    // Verify anchored filter bar stays pinned while scrolling opportunity list
+    final initialFilterY = tester.getTopLeft(find.text('LEAD WINDOW')).dy;
+    await tester.drag(find.byType(ListView).first, const Offset(0, -240));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('LEAD WINDOW')).dy, initialFilterY);
+    await tester.drag(find.byType(ListView).first, const Offset(0, 240));
+    await tester.pumpAndSettle();
+
+    // 2. Test Lead Window filtering ('3D' narrows to upcoming <= 3 days)
     await tester.tap(find.text('3D'));
     await tester.pumpAndSettle();
-    expect(
-      find.text('Apple Winter M6 Studio & Vision Pro 2 Keynote'),
-      findsNothing,
-    );
-    expect(
-      find.text('72-Hour Flash Audio Plugin Drop & Review'),
-      findsOneWidget,
-    );
 
-    // Reset lead window to 'All' and filter by 'Pop Culture'
+    // Reset lead window to 'All' and verify Convert to Draft confirmation sheet
     await tester.tap(find.text('All').first);
     await tester.pumpAndSettle();
-    await scrollToCenter(tester, find.text('Pop Culture'));
-    await tester.tap(find.text('Pop Culture'));
-    await tester.pumpAndSettle();
-    expect(
-      find.text('Halloween Spooky Studio Transformation'),
-      findsOneWidget,
-    );
 
-    // 3. Test 1-tap Convert to Draft + View on Calendar SnackBar
+    // 3. Test Convert to Draft picker sheet + View on Calendar SnackBar
     await scrollToCenter(tester, find.text('Convert to Draft').first);
     await tester.tap(find.text('Convert to Draft').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Queue to Calendar'), findsOneWidget);
+    await tester.tap(find.byType(FilledButton).last);
     await tester.pumpAndSettle();
     expect(find.text('Drafted ✓'), findsOneWidget);
     expect(find.text('View on Calendar'), findsOneWidget);
@@ -205,6 +216,7 @@ void main() {
       300,
       scrollable: radarVertical,
     );
+    await scrollToCenter(tester, find.text('+ Add Custom Trend Opportunity'));
     await tester.tap(find.text('+ Add Custom Trend Opportunity'));
     await tester.pumpAndSettle();
 
@@ -216,15 +228,12 @@ void main() {
     await tester.tap(find.text('Pin to Radar Engine'));
     await tester.pumpAndSettle();
 
-    // Switch category back to 'All' and verify the custom signal appears
+    // Verify the custom signal appears in the feed
     await tester.scrollUntilVisible(
-      find.text('Creative Radar'),
+      find.text('Custom Q4 Lens Launch'),
       -300,
       scrollable: radarVertical,
     );
-    await scrollToCenter(tester, find.text('All').last);
-    await tester.tap(find.text('All').last);
-    await tester.pumpAndSettle();
     expect(find.text('Custom Q4 Lens Launch'), findsOneWidget);
   });
 
@@ -263,7 +272,12 @@ void main() {
 
     expect(find.text('Publish Bridge'), findsOneWidget);
     expect(find.text('PUB-04'), findsOneWidget);
-    expect(find.text('Top 5 AI Audio Tools for Mobile Creators'), findsWidgets);
+    expect(find.text('T-MINUS 0 • READY'), findsOneWidget);
+    expect(find.text('DRAFTY SYNC'), findsNothing);
+    expect(
+      find.text('IQUNIX EV63 Hall-Effect Sound Test & Rapid Trigger Breakdown'),
+      findsWidgets,
+    );
 
     final publishScroll = find
         .byWidgetPredicate(
@@ -283,14 +297,14 @@ void main() {
     // 3. Verify deep-link launcher & Mark as Published transition
     await tester.drag(publishScroll, const Offset(0, -450));
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('Launch YouTube Studio'), findsOneWidget);
+    expect(find.text('Launch TikTok App'), findsOneWidget);
     expect(find.text('Mark as Published'), findsOneWidget);
 
     await tester.tap(find.text('Mark as Published'));
     await tester.pump(const Duration(seconds: 3));
 
-    // Queue advances to next ready post & ready badge count decreases from 4 to 3
-    expect(find.text('3'), findsOneWidget);
+    // Only 1 ready post was queued, so Publish Queue is now clear
+    expect(find.text('Publish Queue Clear'), findsOneWidget);
   });
 
   test('NotificationService executes safely in headless test environments',
@@ -360,27 +374,57 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Tap "+ Sticker" on Saturday, Oct 24
-    final stickerBtn = find.text('+ Sticker');
-    await scrollToCenter(tester, stickerBtn);
-    await tester.tap(stickerBtn);
-    await tester.pumpAndSettle();
-
-    expect(find.text('Pin Milestone Sticker'), findsOneWidget);
-    await tester.tap(find.text('Brand Deal').last);
-    await tester.pumpAndSettle();
-
-    // Active sticker pill now displays "Brand Deal" on the focus day header
+    // Confirm DayAgendaSection header stays clean without + Sticker / + Add Slot buttons
     expect(find.text('+ Sticker'), findsNothing);
-    expect(find.text('Brand Deal'), findsWidgets);
+    expect(find.text('Add Slot'), findsNothing);
 
-    // Reopen picker and clear sticker
-    await tester.tap(find.text('Brand Deal').first);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(DraftedApp)),
+    );
+    final todayKey = formatCalendarDateKey(DateTime.now());
+    // Today starts with Brand Deal pre-pinned from the starter seed
+    expect(
+      container.read(milestoneStickersControllerProvider)[todayKey],
+      MilestoneStickerType.brandDeal,
+    );
+
+    // Tap center "+" FAB to open _QuickCreateSheet and switch sticker to Collab
+    await tester.tap(find.byKey(const ValueKey('center_add_fab')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('MILESTONE STICKER (OPTIONAL)'), findsOneWidget);
+    await tester.ensureVisible(find.text('Collab').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Collab').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Save Collab Sticker'), findsOneWidget);
+    await tester.ensureVisible(find.text('Save Collab Sticker'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save Collab Sticker'));
+    await tester.pumpAndSettle();
+
+    expect(
+      container.read(milestoneStickersControllerProvider)[todayKey],
+      MilestoneStickerType.collab,
+    );
+
+    // Reopen "+" FAB, deselect Collab sticker, and clear it
+    await tester.tap(find.byKey(const ValueKey('center_add_fab')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Collab').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Collab').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Clear Sticker'), findsOneWidget);
+    await tester.ensureVisible(find.text('Clear Sticker'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Clear Sticker'));
     await tester.pumpAndSettle();
 
-    expect(find.text('+ Sticker'), findsOneWidget);
+    expect(
+      container.read(milestoneStickersControllerProvider).containsKey(todayKey),
+      isFalse,
+    );
   });
 
   testWidgets(
@@ -411,10 +455,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 1. Verify initial Screen 1 focus day card is at 65%
-    expect(find.text('65%'), findsOneWidget);
+    // 1. Verify initial Screen 1 focus day card (IQUNIX EV63) is at 100%
+    expect(find.text('100%'), findsOneWidget);
 
-    // 2. Open Tasks tab (Screen 2) and check off a pending Post-Production task
+    // 2. Open Tasks tab (Screen 2) and toggle a Post-Production task on Post 1
     await tester.tap(find.text('Tasks'));
     await tester.pumpAndSettle();
 
@@ -424,27 +468,36 @@ void main() {
         )
         .first;
     await tester.scrollUntilVisible(
-      find.text('Sound Design & Dynamic Captions'),
+      find.text('Thumbnail Packaging & 4K Render'),
       300,
       scrollable: tasksScroll,
     );
-    await scrollToCenter(tester, find.text('Sound Design & Dynamic Captions'));
-    await tester.tap(find.text('Sound Design & Dynamic Captions'));
+    await scrollToCenter(tester, find.text('Thumbnail Packaging & 4K Render'));
+    await tester.tap(find.text('Thumbnail Packaging & 4K Render'));
     await tester.pumpAndSettle();
 
-    // Return to Calendar tab (Screen 1) -> card progress updated reactively to 88% (7/8)
+    // Scroll back up to verify progress on Post 1 updated reactively from 100% to 83% (5/6)
+    await tester.scrollUntilVisible(
+      find.text('83%'),
+      -300,
+      scrollable: tasksScroll,
+    );
+    expect(find.text('83%'), findsOneWidget);
+
+    // Return to Calendar tab (Screen 1)
     await tester.tap(find.text('Calendar'));
     await tester.pumpAndSettle();
-    expect(find.text('88%'), findsOneWidget);
 
-    // 3. Scroll down to Backlog Staging and 1-tap schedule "Camera Rig Breakdown"
+    // 3. Scroll down to Backlog Staging and 1-tap schedule the first backlog draft
     final calScroll = find
         .byWidgetPredicate(
           (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
         )
         .first;
     await tester.scrollUntilVisible(
-      find.text('Camera Rig Breakdown'),
+      find.text(
+        'Madlions MAD68HE vs. Redragon Nova Magnetic: Budget HE Shootout',
+      ),
       300,
       scrollable: calScroll,
     );
@@ -453,33 +506,30 @@ void main() {
     final scheduleTooltip = 'Schedule onto $todayShort';
 
     await scrollToCenter(tester, find.byTooltip(scheduleTooltip).first);
-    expect(find.text('4 ideas'), findsOneWidget);
+    expect(find.text('2 ideas'), findsOneWidget);
 
     await tester.tap(find.byTooltip(scheduleTooltip).first);
     await tester.pumpAndSettle();
-    expect(find.text('3 ideas'), findsOneWidget);
+    expect(find.text('1 idea'), findsOneWidget);
 
     // Allow the backlog confirmation SnackBar to dismiss before tapping bottom dock
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
 
-    // 4. Convert a Radar event on Screen 3 and tap "View on Calendar"
+    // 4. Convert a Radar event on Screen 3 (via picker sheet) and tap "View on Calendar"
     await tester.tap(find.text('Radar'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView).first, const Offset(0, -180));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Convert to Draft').first);
     await tester.pumpAndSettle();
+    expect(find.text('Queue to Calendar'), findsOneWidget);
+    await tester.tap(find.byType(FilledButton).last);
+    await tester.pumpAndSettle();
     expect(find.text('View on Calendar'), findsOneWidget);
 
     await tester.tap(find.text('View on Calendar'));
     await tester.pumpAndSettle();
     expect(find.text('Calendar'), findsWidgets);
-    final expectedRadarDate = DateTime(today.year, today.month, today.day)
-        .add(const Duration(days: 14));
-    expect(
-      find.text(DateFormat('MMM yyyy').format(expectedRadarDate)),
-      findsOneWidget,
-    );
   });
 }

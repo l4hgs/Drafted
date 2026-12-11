@@ -205,6 +205,11 @@ class PostsController extends _$PostsController {
       for (final post in state)
         if (post.id == postId)
           () {
+            final completedCount =
+                post.subtaskItems.where((t) => t.isCompleted).length;
+            final actualProgress = post.subtaskItems.isEmpty
+                ? 0.0
+                : completedCount / post.subtaskItems.length;
             final updated = post.copyWith(
               isBacklog: false,
               scheduledAt: targetSlot,
@@ -212,7 +217,7 @@ class PostsController extends _$PostsController {
               status: post.status == PostStatus.idea
                   ? PostStatus.to_shoot
                   : post.status,
-              progress: post.progress == 0.0 ? 0.25 : post.progress,
+              progress: actualProgress,
             );
             DraftedRepository.instance.savePost(updated);
             unawaited(NotificationService.instance.schedulePostReminder(updated));
@@ -250,7 +255,9 @@ class PostsController extends _$PostsController {
           : (scheduledAt ?? DateTime(now.year, now.month, now.day, 19, 30)),
       displayTimeLabel: isBacklog ? null : (displayTimeLabel ?? '7:30 PM'),
       hookPreview: (hookPreview != null && hookPreview.trim().isNotEmpty)
-          ? 'Hook: "${hookPreview.trim()}"'
+          ? (hookPreview.trim().startsWith('Hook:')
+              ? hookPreview.trim()
+              : 'Hook: "${hookPreview.trim()}"')
           : 'Hook: "Fresh angle in pre-production..."',
       status: PostStatus.idea,
       backlogStageLabel: isBacklog ? 'Idea' : null,
@@ -299,6 +306,26 @@ class PostsController extends _$PostsController {
                   t,
             ];
             return _recalculatePostWithSubtasks(post, updatedSubtasks);
+          }()
+        else
+          post,
+    ];
+  }
+
+  /// Populates a post with 0 subtasks (such as a newly synced Drafty `to_shoot`
+  /// post) using the saved `checklist_presets` or default template for its
+  /// [FormatType], without prematurely overwriting existing [Post.status] or
+  /// [Post.progress] (e.g. `0.25`).
+  void populatePresetSubtasksIfEmpty(int postId) {
+    state = [
+      for (final post in state)
+        if (post.id == postId && post.subtaskItems.isEmpty)
+          () {
+            final template = DraftedRepository.instance
+                .getChecklistTemplate(post.formatType);
+            final updated = post.copyWith(subtaskItems: template);
+            DraftedRepository.instance.savePost(updated);
+            return updated;
           }()
         else
           post,
@@ -449,7 +476,7 @@ class PostsController extends _$PostsController {
               hashtags: hashtags ?? post.hashtags,
               externalAssetUrl: externalAssetUrl ?? post.externalAssetUrl,
             );
-            DraftedRepository.instance.savePost(updated);
+            DraftedRepository.instance.savePost(updated, syncSubtasks: false);
             if (scheduledAt != null) {
               unawaited(
                 NotificationService.instance.schedulePostReminder(updated),
@@ -575,7 +602,9 @@ List<Post> focusedMonthPosts(Ref ref) {
 @riverpod
 List<Post> backlogPosts(Ref ref) {
   final allPosts = ref.watch(postsControllerProvider);
-  return allPosts.where((post) => post.isBacklog).toList();
+  return allPosts
+      .where((post) => post.isBacklog || post.scheduledAt == null)
+      .toList();
 }
 
 // ── 10. Pipeline Summary Counter ('scheduled', 'ready', 'published') ─────────
@@ -653,8 +682,48 @@ class RadarController extends _$RadarController {
     return events;
   }
 
-  /// Converts a [RadarEvent] into a scheduled calendar draft card in 1 tap (RAD-04).
-  void convertToDraft(int eventId) {
+  /// Default suggested [PlatformType] for a Radar event [category].
+  static PlatformType suggestedPlatformForCategory(String category) {
+    return switch (category) {
+      'tech' => PlatformType.youtube,
+      'retail' => PlatformType.instagram,
+      _ => PlatformType.tiktok,
+    };
+  }
+
+  /// Default suggested [FormatType] for a Radar event [category].
+  static FormatType suggestedFormatForCategory(String category) {
+    return switch (category) {
+      'tech' => FormatType.carousel,
+      'retail' => FormatType.brand_deal,
+      _ => FormatType.short_form,
+    };
+  }
+
+  /// Marks all currently unread Radar signals as read so the dock dot clears.
+  void markAllRead() {
+    if (!state.any((e) => e.isUnread)) return;
+    state = [
+      for (final event in state)
+        if (event.isUnread)
+          () {
+            final updated = event.copyWith(isUnread: false);
+            DraftedRepository.instance.saveRadarEvent(updated);
+            return updated;
+          }()
+        else
+          event,
+    ];
+  }
+
+  /// Converts a [RadarEvent] into a scheduled calendar draft card (RAD-04),
+  /// allowing optional caller-selected [platform], [formatType], and [targetTime].
+  void convertToDraft(
+    int eventId, {
+    PlatformType? platform,
+    FormatType? formatType,
+    TimeOfDay? targetTime,
+  }) {
     RadarEvent? target;
     state = [
       for (final event in state)
@@ -676,31 +745,27 @@ class RadarController extends _$RadarController {
     ];
 
     if (target != null) {
-      final format = target!.category == 'tech'
-          ? FormatType.carousel
-          : target!.category == 'retail'
-              ? FormatType.brand_deal
-              : FormatType.short_form;
-      final platform = target!.category == 'tech'
-          ? PlatformType.youtube
-          : target!.category == 'retail'
-              ? PlatformType.instagram
-              : PlatformType.tiktok;
+      final resolvedFormat =
+          formatType ?? suggestedFormatForCategory(target!.category);
+      final resolvedPlatform =
+          platform ?? suggestedPlatformForCategory(target!.category);
+      final time = targetTime ?? const TimeOfDay(hour: 15, minute: 0);
+      final scheduledDateTime = DateTime(
+        target!.date.year,
+        target!.date.month,
+        target!.date.day,
+        time.hour,
+        time.minute,
+      );
 
       ref.read(postsControllerProvider.notifier).createPost(
             title: target!.title,
-            platform: platform,
-            formatType: format,
+            platform: resolvedPlatform,
+            formatType: resolvedFormat,
             hookPreview: target!.description,
             isBacklog: false,
-            scheduledAt: DateTime(
-              target!.date.year,
-              target!.date.month,
-              target!.date.day,
-              15,
-              0,
-            ),
-            displayTimeLabel: '3:00 PM',
+            scheduledAt: scheduledDateTime,
+            displayTimeLabel: DateFormat('h:mm a').format(scheduledDateTime),
           );
     }
   }
@@ -713,22 +778,27 @@ class RadarController extends _$RadarController {
     required String notes,
     String category = 'tech',
   }) {
-    final nextId = state.isEmpty
-        ? 1
-        : (state.map((e) => e.id).reduce((a, b) => a > b ? a : b) + 1);
+    final maxExisting = state.isEmpty
+        ? 200
+        : state.map((e) => e.id).reduce((a, b) => a > b ? a : b);
+    final nextId = maxExisting < 200 ? 201 : maxExisting + 1;
 
-    final newEvent = RadarEvent(
+    final normalizedDate =
+        DateTime(targetDate.year, targetDate.month, targetDate.day);
+    final draft = RadarEvent(
       id: nextId,
       title: title.trim(),
-      date: targetDate,
+      date: normalizedDate,
       category: category,
       defaultLeadDays: leadDays,
-      countdownLabel: 'T-$leadDays Days',
       description: notes.trim().isEmpty
           ? 'Custom strategic angle ready for pre-production capture.'
           : notes.trim(),
-      isUnread: true,
+      isUnread: false,
       isConvertedToDraft: false,
+    );
+    final newEvent = draft.copyWith(
+      countdownLabel: draft.dynamicCountdownLabel(),
     );
 
     DraftedRepository.instance.saveRadarEvent(newEvent);
@@ -736,6 +806,65 @@ class RadarController extends _$RadarController {
       NotificationService.instance.scheduleRadarAlert(newEvent, leadDays),
     );
     state = [newEvent, ...state];
+  }
+
+  /// Updates an existing Radar signal's title, date, category, lead days, or notes.
+  void updateEvent({
+    required int id,
+    required String title,
+    required DateTime targetDate,
+    required int leadDays,
+    required String notes,
+    required String category,
+  }) {
+    final normalizedDate =
+        DateTime(targetDate.year, targetDate.month, targetDate.day);
+    state = [
+      for (final event in state)
+        if (event.id == id)
+          () {
+            final draft = event.copyWith(
+              title: title.trim(),
+              date: normalizedDate,
+              category: category,
+              defaultLeadDays: leadDays,
+              description: notes.trim(),
+            );
+            final updated = draft.copyWith(
+              countdownLabel: draft.dynamicCountdownLabel(),
+            );
+            DraftedRepository.instance.saveRadarEvent(updated);
+            unawaited(
+              NotificationService.instance
+                  .scheduleRadarAlert(updated, leadDays),
+            );
+            return updated;
+          }()
+        else
+          event,
+    ];
+  }
+
+  /// Dismisses or deletes a Radar signal and cancels its pending alert.
+  void deleteEvent(int eventId) {
+    state = state.where((e) => e.id != eventId).toList();
+    DraftedRepository.instance.deleteRadarEvent(eventId);
+    unawaited(
+      NotificationService.instance.cancelRadarAlert(eventId.toString()),
+    );
+  }
+
+  /// Restores a previously dismissed/deleted Radar signal (used by Undo SnackBar).
+  void restoreEvent(RadarEvent event) {
+    if (state.any((e) => e.id == event.id)) return;
+    DraftedRepository.instance.saveRadarEvent(event);
+    if (!event.isConvertedToDraft) {
+      unawaited(
+        NotificationService.instance
+            .scheduleRadarAlert(event, event.defaultLeadDays),
+      );
+    }
+    state = [event, ...state];
   }
 }
 

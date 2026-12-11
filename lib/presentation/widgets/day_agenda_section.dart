@@ -17,19 +17,17 @@ import 'pixel_icons.dart';
 /// [PostAgendaCard]s with soft diffuse drop shadows and recessed `SoftWell`
 /// metadata elements.
 class DayAgendaSection extends ConsumerWidget {
-  final VoidCallback onAddSlotTap;
+  final VoidCallback? onAddSlotTap;
 
   const DayAgendaSection({
     super.key,
-    required this.onAddSlotTap,
+    this.onAddSlotTap,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final selectedDate = ref.watch(selectedDateProvider);
     final viewMode = ref.watch(calendarViewModeNotifierProvider);
-    final stickers = ref.watch(milestoneStickersControllerProvider);
-    final activeSticker = stickers[formatCalendarDateKey(selectedDate)];
     final posts = viewMode == CalendarViewMode.agenda
         ? ref.watch(focusedMonthPostsProvider)
         : ref.watch(selectedDatePostsProvider);
@@ -44,137 +42,45 @@ class DayAgendaSection extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Focus Day Header Bar
+        // Minimal Focus Day / Month Agenda Header Row
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 2),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Flexible(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        headerTitle,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.sans(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.charcoalInk,
-                          letterSpacing: -0.6,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 3,
-                      ),
-                      decoration: const BoxDecoration(
-                        color: AppColors.softWell,
-                        borderRadius: AppRadii.pillRadius,
-                      ),
-                      child: Text(
-                        countLabel,
-                        style: AppTypography.pixel(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ),
-                  ],
+              Expanded(
+                child: Text(
+                  headerTitle,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.fade,
+                  style: AppTypography.sans(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.charcoalInk,
+                    letterSpacing: -0.6,
+                  ),
                 ),
               ),
-              // "+ Sticker" & "+ Add Slot" Pills
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Material(
-                    color: activeSticker != null
-                        ? activeSticker.pillBackground
-                        : AppColors.softWell,
-                    borderRadius: AppRadii.buttonRadius,
-                    child: InkWell(
-                      onTap: () => _openStickerPicker(
-                        context,
-                        selectedDate,
-                        activeSticker,
-                      ),
-                      borderRadius: AppRadii.buttonRadius,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 7,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (activeSticker != null)
-                              Icon(
-                                activeSticker.icon,
-                                size: 13.5,
-                                color: activeSticker.pillForeground,
-                              )
-                            else
-                              const PixelIcon(
-                                PixelGlyph.sticker,
-                                size: 13,
-                                color: AppColors.charcoalInk,
-                              ),
-                            const SizedBox(width: 4),
-                            Text(
-                              activeSticker?.label ?? '+ Sticker',
-                              style: AppTypography.pixel(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: activeSticker != null
-                                    ? activeSticker.pillForeground
-                                    : AppColors.charcoalInk,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+              const SizedBox(width: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: const BoxDecoration(
+                  color: AppColors.softWell,
+                  borderRadius: AppRadii.pillRadius,
+                ),
+                child: Text(
+                  countLabel,
+                  style: AppTypography.pixel(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textSecondary,
                   ),
-                  const SizedBox(width: 6),
-                  Material(
-                    color: AppColors.charcoalInk,
-                    borderRadius: AppRadii.buttonRadius,
-                    child: InkWell(
-                      onTap: onAddSlotTap,
-                      borderRadius: AppRadii.buttonRadius,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 11,
-                          vertical: 7,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const PixelIcon(
-                              PixelGlyph.plus,
-                              size: 12.5,
-                              color: AppColors.white,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Add Slot',
-                              style: AppTypography.pixel(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.white,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ],
           ),
@@ -185,7 +91,6 @@ class DayAgendaSection extends ConsumerWidget {
         if (posts.isEmpty)
           _EmptyDayPlaceholder(
             selectedDate: selectedDate,
-            onAddSlotTap: onAddSlotTap,
           )
         else
           for (var i = 0; i < posts.length; i++) ...[
@@ -207,21 +112,6 @@ class DayAgendaSection extends ConsumerWidget {
             ),
           ],
       ],
-    );
-  }
-
-  void _openStickerPicker(
-    BuildContext context,
-    DateTime date,
-    MilestoneStickerType? currentSticker,
-  ) {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: AppColors.white,
-      builder: (_) => _MilestoneStickerPickerSheet(
-        date: date,
-        currentSticker: currentSticker,
-      ),
     );
   }
 }
@@ -540,11 +430,9 @@ class _QuickMetadataChip extends StatelessWidget {
 
 class _EmptyDayPlaceholder extends StatelessWidget {
   final DateTime selectedDate;
-  final VoidCallback onAddSlotTap;
 
   const _EmptyDayPlaceholder({
     required this.selectedDate,
-    required this.onAddSlotTap,
   });
 
   @override
@@ -573,7 +461,7 @@ class _EmptyDayPlaceholder extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            'Tap "+ Add Slot" or assign an idea from Backlog Staging below.',
+            'Tap "+" below or assign an idea from Backlog Staging.',
             textAlign: TextAlign.center,
             style: AppTypography.sans(
               fontSize: 12.5,
@@ -581,128 +469,6 @@ class _EmptyDayPlaceholder extends StatelessWidget {
               color: AppColors.textSecondary,
             ),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Minimalist Milestone Sticker Picker Sheet (CAL-04).
-class _MilestoneStickerPickerSheet extends ConsumerWidget {
-  final DateTime date;
-  final MilestoneStickerType? currentSticker;
-
-  const _MilestoneStickerPickerSheet({
-    required this.date,
-    required this.currentSticker,
-  });
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 28),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Center(
-            child: Container(
-              width: 40,
-              height: 4,
-              decoration: const BoxDecoration(
-                color: AppColors.outlineVariant,
-                borderRadius: AppRadii.pillRadius,
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Pin Milestone Sticker',
-                style: AppTypography.sans(
-                  fontSize: 19,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.charcoalInk,
-                  letterSpacing: -0.4,
-                ),
-              ),
-              Text(
-                DateFormat('EEE, MMM d').format(date),
-                style: AppTypography.pixel(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.textSecondary,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              for (final sticker in MilestoneStickerType.values)
-                Material(
-                  color: currentSticker == sticker
-                      ? AppColors.charcoalInk
-                      : AppColors.softWell,
-                  borderRadius: AppRadii.buttonRadius,
-                  child: InkWell(
-                    onTap: () {
-                      ref
-                          .read(milestoneStickersControllerProvider.notifier)
-                          .setSticker(date, sticker);
-                      Navigator.of(context).pop();
-                    },
-                    borderRadius: AppRadii.buttonRadius,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            sticker.icon,
-                            size: 16,
-                            color: currentSticker == sticker
-                                ? AppColors.white
-                                : AppColors.charcoalInk,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            sticker.label,
-                            style: AppTypography.sans(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: currentSticker == sticker
-                                  ? AppColors.white
-                                  : AppColors.charcoalInk,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          if (currentSticker != null) ...[
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              onPressed: () {
-                ref
-                    .read(milestoneStickersControllerProvider.notifier)
-                    .setSticker(date, null);
-                Navigator.of(context).pop();
-              },
-              icon: const Icon(Icons.close_rounded, size: 16),
-              label: const Text('Clear Sticker'),
-            ),
-          ],
         ],
       ),
     );

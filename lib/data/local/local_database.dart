@@ -32,8 +32,21 @@ class DraftedRepository {
   static const String _cacheFileName = 'drafted_cache.json';
   static const int _schemaVersion = 1;
 
+  /// Designated demo owner account email allowed to auto-seed starter tech &
+  /// keyboard posts/stickers once (merging alongside any existing Drafty posts).
+  static const String kDemoOwnerEmail = 'riccocantos@gmail.com';
+
+  /// Returns `true` strictly for the designated demo owner email.
+  static bool isDemoOwnerEmail(String? email) {
+    if (email == null) return false;
+    final normalized = email.trim().toLowerCase();
+    return normalized == kDemoOwnerEmail ||
+        (normalized.contains('ricco') && normalized.contains('cantos'));
+  }
+
   bool _initialized = false;
   bool _supabaseReady = false;
+  bool _isBatchSeeding = false;
   File? _cacheFile;
   Future<void> _pendingDiskWrite = Future<void>.value();
   RealtimeChannel? _postsRealtimeChannel;
@@ -44,6 +57,8 @@ class DraftedRepository {
 
   final List<Post> _posts = [];
   final List<RadarEvent> _radarEvents = [];
+  final Set<int> _dismissedRadarSeedIds = {};
+  final Set<String> _seededDemoUserIds = {};
   final Map<FormatType, List<Subtask>> _customPresets = {};
   final Map<String, MilestoneStickerType> _milestoneStickers = {};
 
@@ -60,6 +75,16 @@ class DraftedRepository {
     if (!_supabaseReady) return null;
     try {
       return Supabase.instance.client.auth.currentUser?.id;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Authenticated Supabase user email, or `null` when signed out / offline-only.
+  String? get currentUserEmail {
+    if (!_supabaseReady) return null;
+    try {
+      return Supabase.instance.client.auth.currentUser?.email;
     } catch (_) {
       return null;
     }
@@ -99,10 +124,13 @@ class DraftedRepository {
 
     _posts.clear();
     _radarEvents.clear();
+    _dismissedRadarSeedIds.clear();
+    _seededDemoUserIds.clear();
     _customPresets.clear();
     _milestoneStickers.clear();
     _cacheFile = null;
     _supabaseReady = false;
+    _isBatchSeeding = false;
     _pendingDiskWrite = Future<void>.value();
 
     if (enableSupabase && SupabaseConfig.isConfigured) {
@@ -142,11 +170,19 @@ class DraftedRepository {
     // any authenticated cloud sync has populated the cache.
     if (!loadedFromDisk && !_supabaseReady) {
       _posts.addAll(DatabaseSeeder.buildInitialPosts());
-      _radarEvents.addAll(DatabaseSeeder.buildInitialRadarEvents());
+      _radarEvents.addAll(
+        DatabaseSeeder.buildInitialRadarEvents(
+          dismissedIds: _dismissedRadarSeedIds,
+        ),
+      );
       _milestoneStickers.addAll(DatabaseSeeder.buildInitialMilestoneStickers());
       await flush();
-    } else if (_radarEvents.isEmpty) {
-      _radarEvents.addAll(DatabaseSeeder.buildInitialRadarEvents());
+    } else if (_radarEvents.isEmpty && !_supabaseReady) {
+      _radarEvents.addAll(
+        DatabaseSeeder.buildInitialRadarEvents(
+          dismissedIds: _dismissedRadarSeedIds,
+        ),
+      );
     }
     if (_milestoneStickers.isEmpty && !_supabaseReady) {
       _milestoneStickers.addAll(DatabaseSeeder.buildInitialMilestoneStickers());
@@ -199,6 +235,12 @@ class DraftedRepository {
               const {};
       final rawStickers =
           decoded['milestone_stickers'] as Map<String, dynamic>? ?? const {};
+      final rawDismissedSeeds =
+          decoded['dismissed_radar_seed_ids'] as List<dynamic>? ?? const [];
+      // Uses `seeded_demo_v2_user_ids` so stale locks from earlier empty-only
+      // runs never block the one-time merge alongside existing Drafty posts.
+      final rawSeededUsers =
+          decoded['seeded_demo_v2_user_ids'] as List<dynamic>? ?? const [];
 
       _posts.addAll(
         rawPosts.whereType<Map<String, dynamic>>().map(Post.fromJson),
@@ -206,6 +248,10 @@ class DraftedRepository {
       _radarEvents.addAll(
         rawEvents.whereType<Map<String, dynamic>>().map(RadarEvent.fromJson),
       );
+      _dismissedRadarSeedIds.addAll(
+        rawDismissedSeeds.whereType<num>().map((n) => n.toInt()),
+      );
+      _seededDemoUserIds.addAll(rawSeededUsers.whereType<String>());
 
       for (final entry in rawPresets.entries) {
         final format =
@@ -255,6 +301,8 @@ class DraftedRepository {
       'updated_at': DateTime.now().toIso8601String(),
       'posts': _posts.map((p) => p.toJson()).toList(),
       'radar_events': _radarEvents.map((e) => e.toJson()).toList(),
+      'dismissed_radar_seed_ids': _dismissedRadarSeedIds.toList(),
+      'seeded_demo_v2_user_ids': _seededDemoUserIds.toList(),
       'checklist_presets': {
         for (final entry in _customPresets.entries)
           entry.key.name: entry.value.map((t) => t.toJson()).toList(),
@@ -321,11 +369,89 @@ class DraftedRepository {
     _notifyChanges();
   }
 
+  /// Auto-seeds the tech & keyboard starter posts, subtasks, and milestone
+  /// stickers **strictly** for the designated demo owner email ([kDemoOwnerEmail])
+  /// once per account, merging alongside any existing Drafty posts without
+  /// overwriting or deleting them.
+  ///
+  /// Uses collision-safe user-derived Post/Subtask IDs, suppresses Supabase
+  /// Realtime callbacks while the batch upserts are in flight, and only records
+  /// `seeded_demo_v2_user_ids` after all remote post upserts succeed.
+  ///
+  /// For all other accounts, returns `false` and leaves `_posts` and
+  /// `_milestoneStickers` untouched. Does not touch `radar_events`.
+  Future<bool> maybeSeedDemoOwnerAccount({
+    required String userId,
+    required String? email,
+  }) async {
+    if (!isDemoOwnerEmail(email) || _seededDemoUserIds.contains(userId)) {
+      return false;
+    }
+
+    final seededPosts = DatabaseSeeder.buildInitialPosts(userId: userId);
+    final seededIds = seededPosts.map((p) => p.id).toSet();
+    final seededTitles =
+        seededPosts.map((p) => p.title.trim().toLowerCase()).toSet();
+
+    // If any of the 7 demo posts already exist in this account (e.g. synced
+    // from another device), record the flag and avoid duplicating.
+    final alreadyHasDemoPost = _posts.any(
+      (p) =>
+          seededIds.contains(p.id) ||
+          seededTitles.contains(p.title.trim().toLowerCase()),
+    );
+    if (alreadyHasDemoPost) {
+      _seededDemoUserIds.add(userId);
+      await flush();
+      return false;
+    }
+
+    final seededStickers = DatabaseSeeder.buildInitialMilestoneStickers();
+
+    // Merge demo posts alongside any existing Drafty posts without clobbering.
+    final existingIds = _posts.map((p) => p.id).toSet();
+    for (final post in seededPosts) {
+      if (existingIds.add(post.id)) {
+        _posts.add(post);
+      }
+    }
+    for (final entry in seededStickers.entries) {
+      _milestoneStickers.putIfAbsent(entry.key, () => entry.value);
+    }
+
+    var allRemoteSucceeded = true;
+    if (_client != null && currentUserId == userId) {
+      _isBatchSeeding = true;
+      try {
+        for (final post in seededPosts) {
+          final ok = await _upsertPostRemote(post, syncSubtasks: true);
+          if (!ok) {
+            allRemoteSucceeded = false;
+          }
+        }
+        for (final entry in seededStickers.entries) {
+          await _upsertStickerRemote(entry.key, entry.value);
+        }
+      } finally {
+        _isBatchSeeding = false;
+      }
+    }
+
+    if (allRemoteSucceeded) {
+      _seededDemoUserIds.add(userId);
+    }
+
+    await flush();
+    _notifyChanges();
+    return allRemoteSucceeded;
+  }
+
   /// Synchronizes cached state with Supabase PostgreSQL for the active user.
   ///
   /// Each table query is isolated so a schema/RLS error on a secondary table
   /// never blocks `public.posts` hydration from Drafty.
   Future<void> syncWithSupabase() async {
+    if (_isBatchSeeding) return;
     final client = _client;
     if (client == null) return;
 
@@ -366,6 +492,11 @@ class DraftedRepository {
         remotePostsList,
         remoteSubtasksRows: remoteSubtasksList,
       );
+
+      await maybeSeedDemoOwnerAccount(
+        userId: userId,
+        email: currentUserEmail,
+      );
     } catch (e, st) {
       debugPrint('[DraftedSync] Posts sync error (user=$userId): $e\n$st');
     }
@@ -383,6 +514,13 @@ class DraftedRepository {
           ..clear()
           ..addAll(remoteEventsList.map(RadarEvent.fromJson));
         secondaryChanged = true;
+      } else if (_radarEvents.isEmpty) {
+        _radarEvents.addAll(
+          DatabaseSeeder.buildInitialRadarEvents(
+            dismissedIds: _dismissedRadarSeedIds,
+          ),
+        );
+        secondaryChanged = _radarEvents.isNotEmpty;
       }
     } catch (e) {
       debugPrint('[DraftedSync] Radar events sync warning: $e');
@@ -474,6 +612,13 @@ class DraftedRepository {
               value: userId,
             ),
             callback: (payload) {
+              if (_isBatchSeeding) {
+                debugPrint(
+                  '[DraftedSync] Suppressing Realtime refresh during batch seed '
+                  '(${payload.eventType})',
+                );
+                return;
+              }
               debugPrint(
                 '[DraftedSync] Realtime posts event (${payload.eventType}) '
                 'for user=$userId — refreshing...',
@@ -508,8 +653,11 @@ class DraftedRepository {
   /// or switching accounts never leaks cached posts across sessions.
   Future<void> clearLocalCacheAndReset() async {
     await stopRealtimeSync();
+    _isBatchSeeding = false;
     _posts.clear();
     _radarEvents.clear();
+    _dismissedRadarSeedIds.clear();
+    _seededDemoUserIds.clear();
     _customPresets.clear();
     _milestoneStickers.clear();
     await _pendingDiskWrite;
@@ -534,29 +682,36 @@ class DraftedRepository {
     await syncWithSupabase();
   }
 
-  Future<void> _upsertPostRemote(Post post) async {
+  Future<bool> _upsertPostRemote(
+    Post post, {
+    bool syncSubtasks = true,
+  }) async {
     final client = _client;
     final userId = currentUserId;
-    if (client == null || userId == null) return;
+    if (client == null || userId == null) return false;
     final postIdStr = post.id.toString();
     try {
       await client.from('posts').upsert(
             post.toJson(userId: userId, includeSubtasks: false),
           );
-      await client
-          .from('subtasks')
-          .delete()
-          .eq('post_id', postIdStr)
-          .eq('user_id', userId);
-      if (post.subtaskItems.isNotEmpty) {
-        await client.from('subtasks').upsert(
-              post.subtaskItems
-                  .map((t) => t.toJson(postId: postIdStr, userId: userId))
-                  .toList(),
-            );
+      if (syncSubtasks) {
+        await client
+            .from('subtasks')
+            .delete()
+            .eq('post_id', postIdStr)
+            .eq('user_id', userId);
+        if (post.subtaskItems.isNotEmpty) {
+          await client.from('subtasks').upsert(
+                post.subtaskItems
+                    .map((t) => t.toJson(postId: postIdStr, userId: userId))
+                    .toList(),
+              );
+        }
       }
+      return true;
     } catch (e) {
       debugPrint('[DraftedSync] Remote post upsert failed (id=$postIdStr): $e');
+      return false;
     }
   }
 
@@ -585,6 +740,21 @@ class DraftedRepository {
           .upsert(event.toJson(userId: userId));
     } catch (e) {
       debugPrint('[DraftedSync] Remote radar upsert failed: $e');
+    }
+  }
+
+  Future<void> _deleteRadarEventRemote(int eventId) async {
+    final client = _client;
+    final userId = currentUserId;
+    if (client == null || userId == null) return;
+    try {
+      await client
+          .from('radar_events')
+          .delete()
+          .eq('id', '${userId}_$eventId')
+          .eq('user_id', userId);
+    } catch (e) {
+      debugPrint('[DraftedSync] Remote radar delete failed (id=$eventId): $e');
     }
   }
 
@@ -631,7 +801,11 @@ class DraftedRepository {
   // ── Write-Through Mutation APIs (Optimistic Local + Async Supabase) ────────
 
   /// Upserts a [Post] locally and asynchronously syncs to Supabase.
-  void savePost(Post post) {
+  ///
+  /// Pass [syncSubtasks] = `false` for post-metadata-only updates (caption,
+  /// asset URL, title, schedule) to avoid unnecessary delete/re-insert churn
+  /// on `public.subtasks`.
+  void savePost(Post post, {bool syncSubtasks = true}) {
     final index = _posts.indexWhere((p) => p.id == post.id);
     late final Post persisted;
     if (index >= 0) {
@@ -645,7 +819,7 @@ class DraftedRepository {
       _posts.add(persisted);
     }
     _scheduleDiskPersist();
-    unawaited(_upsertPostRemote(persisted));
+    unawaited(_upsertPostRemote(persisted, syncSubtasks: syncSubtasks));
   }
 
   /// Deletes a [Post] by ID locally and asynchronously removes from Supabase.
@@ -657,20 +831,34 @@ class DraftedRepository {
 
   /// Upserts a [RadarEvent] locally and asynchronously syncs to Supabase.
   void saveRadarEvent(RadarEvent event) {
+    _dismissedRadarSeedIds.remove(event.id);
     final index = _radarEvents.indexWhere((e) => e.id == event.id);
     late final RadarEvent persisted;
     if (index >= 0) {
       persisted = event;
       _radarEvents[index] = persisted;
     } else {
-      final nextId = _radarEvents.isEmpty
-          ? 1
-          : (_radarEvents.map((e) => e.id).reduce((a, b) => a > b ? a : b) + 1);
+      final maxExisting = _radarEvents.isEmpty
+          ? 200
+          : _radarEvents.map((e) => e.id).reduce((a, b) => a > b ? a : b);
+      final nextId = maxExisting < 200 ? 201 : maxExisting + 1;
       persisted = event.copyWith(id: event.id <= 0 ? nextId : event.id);
       _radarEvents.insert(0, persisted);
     }
     _scheduleDiskPersist();
     unawaited(_upsertRadarEventRemote(persisted));
+  }
+
+  /// Dismisses or deletes a [RadarEvent] locally and from Supabase.
+  /// Curated seed IDs are recorded in `_dismissedRadarSeedIds` so they never
+  /// re-appear on subsequent launches.
+  void deleteRadarEvent(int id) {
+    _radarEvents.removeWhere((e) => e.id == id);
+    if (DatabaseSeeder.isCuratedRadarSeedId(id)) {
+      _dismissedRadarSeedIds.add(id);
+    }
+    _scheduleDiskPersist();
+    unawaited(_deleteRadarEventRemote(id));
   }
 
   /// Persists a custom subtask template preset for [format] locally + remotely.

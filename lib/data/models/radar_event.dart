@@ -3,8 +3,9 @@ import 'package:flutter/foundation.dart';
 /// Immutable Holiday & Cultural Trend Radar Event serialized to local JSON
 /// cache and Supabase `radar_events`.
 ///
-/// Delivers proactive lead-time alerts (3, 7, 14, or 21 days prior) so creators
-/// can script, film, and edit content ahead of cultural moments.
+/// Delivers proactive lead-time alerts (3, 7, 14, or 21 days prior) and
+/// dynamically computes remaining days and human-readable countdown labels
+/// relative to the current local calendar day.
 @immutable
 class RadarEvent {
   final int id;
@@ -28,6 +29,26 @@ class RadarEvent {
     this.isUnread = true,
     this.isConvertedToDraft = false,
   });
+
+  /// Exact calendar days remaining from [from] (defaults to local today) until [date].
+  /// Negative values indicate the event date has already passed.
+  int daysRemaining({DateTime? from}) {
+    final now = from ?? DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final target = DateTime(date.year, date.month, date.day);
+    return target.difference(today).inDays;
+  }
+
+  /// Live human-readable countdown string computed from [daysRemaining].
+  String dynamicCountdownLabel({DateTime? from}) {
+    final days = daysRemaining(from: from);
+    if (days < 0) return 'Past';
+    if (days == 0) return 'Today';
+    if (days == 1) return 'Tomorrow';
+    if (days < 14) return 'In $days days';
+    final weeks = (days / 7).round();
+    return weeks == 1 ? 'In 1 week' : 'In $weeks weeks';
+  }
 
   RadarEvent copyWith({
     int? id,
@@ -54,15 +75,19 @@ class RadarEvent {
   }
 
   /// Serializes to `snake_case` JSON aligned with Supabase `public.radar_events`.
+  ///
+  /// When [userId] is provided (remote Supabase upsert), scopes `id` as
+  /// `'${userId}_$id'` so different authenticated users never collide on the
+  /// global `TEXT PRIMARY KEY` (`public.radar_events.id`) and trip RLS.
   Map<String, dynamic> toJson({String? userId}) => {
-        'id': id.toString(),
+        'id': userId != null ? '${userId}_$id' : id.toString(),
         if (userId != null) 'user_id': userId,
         'title': title,
         'date': date.toIso8601String(),
         'category': category,
         'default_lead_days': defaultLeadDays,
         'description': description,
-        'countdown_label': countdownLabel,
+        'countdown_label': dynamicCountdownLabel(),
         'is_unread': isUnread,
         'is_converted_to_draft': isConvertedToDraft,
       };
@@ -71,17 +96,17 @@ class RadarEvent {
     final rawId = json['id'];
     final parsedId = rawId is num
         ? rawId.toInt()
-        : int.tryParse(rawId?.toString() ?? '') ?? 0;
+        : int.tryParse(rawId?.toString().split('_').last ?? '') ?? 0;
     final dateRaw = json['date'] as String?;
 
-    final fallbackDate = DateTime.now().add(const Duration(days: 7));
+    final now = DateTime.now();
+    final fallbackDate = DateTime(now.year, now.month, now.day + 7);
+    final parsedDate = _parseWallClockDate(dateRaw) ?? fallbackDate;
 
     return RadarEvent(
       id: parsedId,
       title: json['title'] as String? ?? '',
-      date: dateRaw != null
-          ? (DateTime.tryParse(dateRaw) ?? fallbackDate)
-          : fallbackDate,
+      date: parsedDate,
       category: json['category'] as String? ?? 'tech',
       defaultLeadDays:
           ((json['default_lead_days'] ?? json['defaultLeadDays']) as num?)
@@ -97,5 +122,12 @@ class RadarEvent {
                   as bool? ??
               false,
     );
+  }
+
+  static DateTime? _parseWallClockDate(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final parsed = DateTime.tryParse(raw.trim());
+    if (parsed == null) return null;
+    return DateTime(parsed.year, parsed.month, parsed.day);
   }
 }

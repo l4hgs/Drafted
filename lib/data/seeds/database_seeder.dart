@@ -20,20 +20,6 @@ abstract final class DatabaseSeeder {
     return DateTime(now.year, now.month, now.day);
   }
 
-  /// Returns a valid [DateTime] in [year]/[month], clamping [day] to the last
-  /// day of that month (e.g. Feb 28/29) so dates never spill into next month.
-  static DateTime _monthDay(
-    int year,
-    int month,
-    int day, [
-    int hour = 12,
-    int minute = 0,
-  ]) {
-    final maxDay = DateTime(year, month + 1, 0).day;
-    final clampedDay = day.clamp(1, maxDay);
-    return DateTime(year, month, clampedDay, hour, minute);
-  }
-
   static String _formatDateKey(DateTime date) {
     final y = date.year.toString().padLeft(4, '0');
     final m = date.month.toString().padLeft(2, '0');
@@ -101,436 +87,678 @@ abstract final class DatabaseSeeder {
     ];
   }
 
-  /// Initial seeded posts anchored to the current month & today + Unscheduled Backlog.
-  ///
-  /// Pipeline breakdown for the current month:
-  /// - 14 Scheduled (in-progress: idea / to_shoot / editing)
-  /// - 4 Ready (100% pre-post complete, ready for Publish Bridge)
-  /// - 2 Published (completed native publishing)
-  /// - 4 Unscheduled Backlog ideas
-  static List<Post> buildInitialPosts() {
-    var nextId = 1;
-    final today = initialSelectedDate;
-    final y = today.year;
-    final m = today.month;
+  /// Pure-Dart 32-bit FNV-1a hash for deterministic, cross-platform IDs.
+  static int _fnv1a32(String input) {
+    var hash = 0x811c9dc5;
+    for (final unit in input.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0xFFFFFFFF;
+    }
+    return hash;
+  }
 
-    /// Returns a day in the current month that never collides with [today.day]
-    /// so today cleanly displays the 2 primary focus-day posts.
-    DateTime otherDay(int preferredDay, int hour, int minute) {
-      final maxDay = DateTime(y, m + 1, 0).day;
-      var day = preferredDay.clamp(1, maxDay);
-      if (day == today.day) {
-        day = day < maxDay ? day + 1 : day - 1;
-      }
-      return _monthDay(y, m, day, hour, minute);
+  /// Generates a collision-safe, deterministic integer Post ID scoped to
+  /// [userId] and [seedKey] so Supabase `public.posts.id` never collides across
+  /// users or legacy `local_device` rows under strict RLS.
+  ///
+  /// When [draftyRange] is `true`, returns a 12-digit ID within Drafty's
+  /// deterministic range (`100000000000`–`999999999999`) so `isPushedToDrafted`
+  /// evaluates to `true`. Otherwise returns a 9-digit ID (`200000000`–`999999999`).
+  static int deterministicDemoPostId(
+    String userId,
+    String seedKey, {
+    bool draftyRange = false,
+  }) {
+    final h1 = _fnv1a32('$userId:$seedKey:a');
+    if (draftyRange) {
+      final h2 = _fnv1a32('$userId:$seedKey:b');
+      final combined = (h1 * 100) + (h2 % 100);
+      return 100000000000 + (combined % 900000000000);
+    }
+    return 200000000 + (h1 % 800000000);
+  }
+
+  /// Initial starter posts anchored around today (`DateTime.now()`, e.g. Dec 11, 2026)
+  /// featuring tech review, mechanical & Hall-Effect keyboard, and peripheral creator content.
+  ///
+  /// Seeded ONLY for offline-only local testing and the designated demo owner account.
+  /// When [userId] is provided, each post receives a collision-safe deterministic
+  /// user-derived ID so Supabase `ON CONFLICT (id)` never collides across accounts.
+  static List<Post> buildInitialPosts({String? userId}) {
+    final today = initialSelectedDate;
+    DateTime relativeDay(int offsetDays, int hour, int minute) {
+      final d = today.add(Duration(days: offsetDays));
+      return DateTime(d.year, d.month, d.day, hour, minute);
+    }
+
+    int postId(int localId, String seedKey, {bool draftyRange = false}) {
+      if (userId == null || userId.isEmpty) return localId;
+      return deterministicDemoPostId(
+        userId,
+        seedKey,
+        draftyRange: draftyRange,
+      );
     }
 
     return [
-      // ── FOCUS DAY: Today (2 Posts on Screen 1) ───────────────────────────
+      // ── 1. PUBLISHED POST (Dec 8 / today - 3d) ────────────────────────────
       Post(
-        id: nextId++,
-        title: 'Desk Setup Tour: Minimalist 2027 Workspace',
-        platform: PlatformType.tiktok,
-        platforms: const [PlatformType.tiktok, PlatformType.instagram],
-        formatType: FormatType.short_form,
-        scheduledAt: DateTime(y, m, today.day, 16, 30),
-        displayTimeLabel: '4:30 PM',
-        hookPreview: 'Hook: "The single cable solution that saved my productivity..."',
-        status: PostStatus.editing,
-        progress: 0.65,
-        quickChips: const ['Audio', 'B-Roll'],
-        captionText:
-            'Clean lines, zero cables. My ultimate solo creator desk setup for 2027. Gear breakdown in bio ⚡',
-        hashtags: '#setup #creator #desksetup #minimalism',
-        externalAssetUrl: 'https://drive.google.com/drive/folders/desk-setup-cut-final',
-        subtaskItems: buildTemplateSubtasks(FormatType.short_form, completedCount: 6),
-      ),
-      Post(
-        id: nextId++,
-        title: 'Top 5 AI Audio Tools for Mobile Creators',
-        platform: PlatformType.youtube,
-        platforms: const [PlatformType.youtube],
-        formatType: FormatType.short_form,
-        scheduledAt: DateTime(y, m, today.day, 10, 0),
-        displayTimeLabel: '10:00 AM',
-        hookPreview: 'Hook: "Stop recording voiceovers in your closet, try these..."',
-        status: PostStatus.ready,
-        progress: 1.0,
-        quickChips: const [],
-        captionText:
-            'Stop recording voiceovers in your closet! Here are the 5 best mobile audio cleanup tools for solo creators.',
-        hashtags: '#youtubeshorts #creatorgear #audiotips #mobilecreator',
-        externalAssetUrl: 'https://drive.google.com/drive/folders/audio-tools-short',
-        subtaskItems: buildTemplateSubtasks(FormatType.short_form, completedCount: 8),
-      ),
-
-      // ── PUBLISHED POSTS IN CURRENT MONTH (Count = 2) ─────────────────────
-      Post(
-        id: nextId++,
-        title: 'Monthly Creator Reset & Content Batching Routine',
-        platform: PlatformType.tiktok,
-        platforms: const [PlatformType.tiktok],
-        formatType: FormatType.short_form,
-        scheduledAt: otherDay(1, 11, 0),
-        displayTimeLabel: '11:00 AM',
-        hookPreview: 'Hook: "How I film 20 videos in one afternoon..."',
-        status: PostStatus.published,
-        progress: 1.0,
-        subtaskItems: buildTemplateSubtasks(FormatType.short_form, completedCount: 4),
-      ),
-      Post(
-        id: nextId++,
-        title: 'Why I Switched to Local-First Planning Tools',
-        platform: PlatformType.youtube,
-        platforms: const [PlatformType.youtube],
-        formatType: FormatType.short_form,
-        scheduledAt: otherDay(2, 15, 0),
-        displayTimeLabel: '3:00 PM',
-        hookPreview: 'Hook: "Cloud bloat was killing my creative flow..."',
-        status: PostStatus.published,
-        progress: 1.0,
-        subtaskItems: buildTemplateSubtasks(FormatType.short_form, completedCount: 4),
-      ),
-
-      // ── ADDITIONAL READY POSTS IN CURRENT MONTH (3 + 1 today = 4) ────────
-      Post(
-        id: nextId++,
-        title: 'Sunday Color Grading Breakdown: Warm Editorial Look',
-        platform: PlatformType.instagram,
-        platforms: const [PlatformType.instagram],
-        formatType: FormatType.carousel,
-        scheduledAt: otherDay(4, 13, 0),
-        displayTimeLabel: '1:00 PM',
-        hookPreview: 'Hook: "Get that 35mm print warmth on mobile..."',
-        status: PostStatus.ready,
-        progress: 1.0,
-        subtaskItems: buildTemplateSubtasks(FormatType.carousel, completedCount: 4),
-      ),
-      Post(
-        id: nextId++,
-        title: 'Pocket Lighting Setup Under \$50',
-        platform: PlatformType.youtube,
-        platforms: const [PlatformType.youtube, PlatformType.tiktok],
-        formatType: FormatType.short_form,
-        scheduledAt: otherDay(6, 17, 0),
-        displayTimeLabel: '5:00 PM',
-        hookPreview: 'Hook: "Never shoot with overhead room lighting again..."',
-        status: PostStatus.ready,
-        progress: 1.0,
-        subtaskItems: buildTemplateSubtasks(FormatType.short_form, completedCount: 4),
-      ),
-      Post(
-        id: nextId++,
-        title: '5 Typography Rules for High-Retention Carousels',
-        platform: PlatformType.instagram,
-        platforms: const [PlatformType.instagram],
-        formatType: FormatType.carousel,
-        scheduledAt: otherDay(8, 12, 30),
-        displayTimeLabel: '12:30 PM',
-        hookPreview: 'Hook: "Why people swipe past your first slide..."',
-        status: PostStatus.ready,
-        progress: 1.0,
-        subtaskItems: buildTemplateSubtasks(FormatType.carousel, completedCount: 4),
-      ),
-
-      // ── SCHEDULED / IN-PROGRESS POSTS IN CURRENT MONTH (13 + 1 today = 14)
-      Post(
-        id: nextId++,
-        title: 'Morning B-Roll Prompt List for Solo Filmmakers',
-        platform: PlatformType.tiktok,
-        platforms: const [PlatformType.tiktok],
-        formatType: FormatType.short_form,
-        scheduledAt: otherDay(10, 14, 0),
-        displayTimeLabel: '2:00 PM',
-        hookPreview: 'Hook: "3 angles that make mundane mornings cinematic..."',
-        status: PostStatus.editing,
-        progress: 0.75,
-        quickChips: const ['B-Roll'],
-        subtaskItems: buildTemplateSubtasks(FormatType.short_form, completedCount: 3),
-      ),
-      Post(
-        id: nextId++,
-        title: 'Mirrorless vs Phone Camera Blind Test',
+        id: postId(1, 'demo_lofree_vs_wooting'),
+        title: 'Lofree Flow 84 vs. Wooting 80HE: Daily Typing & Gaming Split',
         platform: PlatformType.youtube,
         platforms: const [PlatformType.youtube],
         formatType: FormatType.long_video,
-        scheduledAt: otherDay(13, 18, 0),
-        displayTimeLabel: '6:00 PM',
-        hookPreview: 'Hook: "Can you actually spot the \$3,000 sensor?"',
-        status: PostStatus.editing,
-        progress: 0.50,
-        quickChips: const ['Audio'],
-        subtaskItems: buildTemplateSubtasks(FormatType.long_video, completedCount: 2),
+        scheduledAt: relativeDay(-3, 11, 0),
+        displayTimeLabel: '11:00 AM',
+        hookPreview:
+            'Hook: "Why one keyboard can\'t win both low-profile typing and 0.1mm rapid trigger..."',
+        status: PostStatus.published,
+        progress: 1.0,
+        quickChips: const ['Review', 'Comparison'],
+        captionText:
+            'After 30 days splitting my desk between the Lofree Flow 84 and Wooting 80HE, here is my honest verdict for work vs. competitive FPS.',
+        hashtags: '#mechanicalkeyboards #wooting80he #lofreeflow #desksetup',
+        externalAssetUrl:
+            'https://drive.google.com/drive/folders/lofree-vs-wooting-final',
+        subtaskItems:
+            buildTemplateSubtasks(FormatType.long_video, completedCount: 6),
       ),
+
+      // ── 2. READY TO PUBLISH (Dec 11 / Today — 12-digit Drafty-synced ID) ──
       Post(
-        id: nextId++,
-        title: 'Mid-Month Analytics Retro & Hook Audit',
-        platform: PlatformType.instagram,
-        platforms: const [PlatformType.instagram, PlatformType.tiktok],
-        formatType: FormatType.carousel,
-        scheduledAt: otherDay(15, 16, 0),
-        displayTimeLabel: '4:00 PM',
-        hookPreview: 'Hook: "What 100k views taught me about pacing..."',
-        status: PostStatus.editing,
-        progress: 0.50,
-        subtaskItems: buildTemplateSubtasks(FormatType.carousel, completedCount: 2),
-      ),
-      Post(
-        id: nextId++,
-        title: 'Weekend Editing Workflow: Keyboard Shortcuts',
+        id: postId(104829104821, 'demo_iqunix_ev63', draftyRange: true),
+        title: 'IQUNIX EV63 Hall-Effect Sound Test & Rapid Trigger Breakdown',
         platform: PlatformType.tiktok,
         platforms: const [PlatformType.tiktok],
         formatType: FormatType.short_form,
-        scheduledAt: otherDay(17, 15, 30),
-        displayTimeLabel: '3:30 PM',
-        hookPreview: 'Hook: "Cut your rough-cut time in half..."',
-        status: PostStatus.editing,
-        progress: 0.50,
-        subtaskItems: buildTemplateSubtasks(FormatType.short_form, completedCount: 2),
+        scheduledAt: relativeDay(0, 16, 30),
+        displayTimeLabel: '4:30 PM',
+        hookPreview:
+            'Hook: "Most magnetic keyboards sound hollow—listen to the EV63 stock..."',
+        status: PostStatus.ready,
+        progress: 1.0,
+        quickChips: const ['Audio', 'Sound Test'],
+        captionText:
+            'Stock magnetic switches that actually sound marbly out of the box. Full rapid trigger actuation test + raw mic sound check!',
+        hashtags: '#halleffect #keyboardasmr #iqunix #gaminggear',
+        externalAssetUrl:
+            'https://drive.google.com/drive/folders/iqunix-ev63-cut',
+        subtaskItems:
+            buildTemplateSubtasks(FormatType.short_form, completedCount: 8),
       ),
+
+      // ── 3. EDITING IN PROGRESS (Dec 13 / today + 2d) ──────────────────────
       Post(
-        id: nextId++,
-        title: 'Tech Event Reactions & Creator Takeaways',
-        platform: PlatformType.youtube,
-        platforms: const [PlatformType.youtube],
-        formatType: FormatType.brand_deal,
-        scheduledAt: otherDay(19, 17, 0),
-        displayTimeLabel: '5:00 PM',
-        hookPreview: 'Hook: "Everything announced today in 60 seconds..."',
-        status: PostStatus.to_shoot,
-        progress: 0.25,
-        subtaskItems: buildTemplateSubtasks(FormatType.brand_deal, completedCount: 1),
-      ),
-      Post(
-        id: nextId++,
-        title: '3 Microphone Placement Mistakes to Avoid',
-        platform: PlatformType.youtube,
-        platforms: const [PlatformType.youtube],
-        formatType: FormatType.short_form,
-        scheduledAt: otherDay(20, 11, 30),
-        displayTimeLabel: '11:30 AM',
-        hookPreview: 'Hook: "Your lav mic sounds muffled because of this..."',
-        status: PostStatus.to_shoot,
-        progress: 0.25,
-        quickChips: const ['Audio'],
-        subtaskItems: buildTemplateSubtasks(FormatType.short_form, completedCount: 1),
-      ),
-      Post(
-        id: nextId++,
-        title: 'Behind the Scenes: How I Storyboard on Paper',
+        id: postId(2, 'demo_krytox_tape_mod'),
+        title: 'Krytox 205g0 + Tempest Tape Mod: 3-Minute Acoustic Upgrade',
         platform: PlatformType.instagram,
         platforms: const [PlatformType.instagram],
         formatType: FormatType.carousel,
-        scheduledAt: otherDay(22, 14, 0),
+        scheduledAt: relativeDay(2, 14, 0),
         displayTimeLabel: '2:00 PM',
-        hookPreview: 'Hook: "Analog notebooks still beat complex apps..."',
+        hookPreview:
+            'Hook: "Two \$10 mods that transform any budget board into a thocky build..."',
         status: PostStatus.editing,
-        progress: 0.65,
-        subtaskItems: buildTemplateSubtasks(FormatType.carousel, completedCount: 2),
+        progress: 4 / 6,
+        quickChips: const ['B-Roll', 'Tutorial'],
+        captionText:
+            'Swipe through my exact 3-layer painter\'s tape + thin Krytox 205g0 stabilizer tuning workflow for deeper keyboard acoustics.',
+        hashtags: '#customkeyboards #krytox205g0 #tapemod #keyboardmod',
+        subtaskItems:
+            buildTemplateSubtasks(FormatType.carousel, completedCount: 4),
       ),
+
+      // ── 4. TO SHOOT (Dec 15 / today + 4d) ─────────────────────────────────
       Post(
-        id: nextId++,
-        title: 'Creator Economy Playbook (LinkedIn Deep Dive)',
-        platform: PlatformType.linkedin,
-        platforms: const [PlatformType.linkedin],
-        formatType: FormatType.carousel,
-        scheduledAt: otherDay(6, 9, 0),
-        displayTimeLabel: '9:00 AM',
-        hookPreview: 'Hook: "Why solo creators are out-executing agencies..."',
-        status: PostStatus.to_shoot,
-        progress: 0.35,
-        subtaskItems: buildTemplateSubtasks(FormatType.carousel, completedCount: 1),
-      ),
-      Post(
-        id: nextId++,
-        title: 'Sunday Reset: Cleaning & Archiving SSD Drives',
-        platform: PlatformType.instagram,
-        platforms: const [PlatformType.instagram],
-        formatType: FormatType.short_form,
-        scheduledAt: otherDay(25, 16, 0),
-        displayTimeLabel: '4:00 PM',
-        hookPreview: 'Hook: "How I organize 4TB of raw footage without cloud fees..."',
-        status: PostStatus.to_shoot,
-        progress: 0.25,
-        subtaskItems: buildTemplateSubtasks(FormatType.short_form, completedCount: 1),
-      ),
-      Post(
-        id: nextId++,
-        title: 'My Favorite Tactile Stationery for Scripting',
-        platform: PlatformType.tiktok,
-        platforms: const [PlatformType.tiktok],
-        formatType: FormatType.short_form,
-        scheduledAt: otherDay(27, 13, 30),
-        displayTimeLabel: '1:30 PM',
-        hookPreview: 'Hook: "Japanese paper stock that makes writing effortless..."',
-        status: PostStatus.to_shoot,
-        progress: 0.25,
-        subtaskItems: buildTemplateSubtasks(FormatType.short_form, completedCount: 1),
-      ),
-      Post(
-        id: nextId++,
-        title: 'Gift Guide Prep: Creator Tech Under \$100',
-        platform: PlatformType.tiktok,
-        platforms: const [PlatformType.tiktok],
-        formatType: FormatType.brand_deal,
-        scheduledAt: otherDay(28, 17, 30),
-        displayTimeLabel: '5:30 PM',
-        hookPreview: 'Hook: "Early creator picks I actually use daily..."',
-        status: PostStatus.idea,
-        progress: 0.15,
-        subtaskItems: buildTemplateSubtasks(FormatType.brand_deal, completedCount: 0),
-      ),
-      Post(
-        id: nextId++,
-        title: 'Monthly Recap: Best Performing Hooks & Flops',
-        platform: PlatformType.instagram,
-        platforms: const [PlatformType.instagram],
-        formatType: FormatType.carousel,
-        scheduledAt: otherDay(29, 12, 0),
-        displayTimeLabel: '12:00 PM',
-        hookPreview: 'Hook: "3 hooks that flopped and 2 that went viral..."',
-        status: PostStatus.idea,
-        progress: 0.10,
-        subtaskItems: buildTemplateSubtasks(FormatType.carousel, completedCount: 0),
-      ),
-      Post(
-        id: nextId++,
-        title: 'Next Month Content Sprint Kickoff Trailer',
+        id: postId(3, 'demo_keychron_b0_max'),
+        title: 'Keychron B0 Max Ultra-Slim Wireless Numpad: Worth \$40?',
         platform: PlatformType.youtube,
         platforms: const [PlatformType.youtube],
         formatType: FormatType.short_form,
-        scheduledAt: otherDay(30, 18, 0),
+        scheduledAt: relativeDay(4, 18, 0),
         displayTimeLabel: '6:00 PM',
-        hookPreview: 'Hook: "30 days of daily shorts starts Sunday..."',
-        status: PostStatus.idea,
-        progress: 0.10,
-        subtaskItems: buildTemplateSubtasks(FormatType.short_form, completedCount: 0),
+        hookPreview:
+            'Hook: "If you run a 65% board, this \$40 numpad might fix your workflow..."',
+        status: PostStatus.to_shoot,
+        progress: 0.25,
+        quickChips: const ['Peripheral', 'Short'],
+        captionText:
+            'Testing the Keychron B0 Max wireless numpad alongside a 65% Hall-Effect board for editing shortcuts and spreadsheet work.',
+        hashtags: '#keychron #deskaccessories #techreview #setup',
+        subtaskItems: const [
+          Subtask(
+            id: 1,
+            title: 'Hook & Script Breakdown',
+            phase: SubtaskPhase.pre_prod,
+            relativeOffsetDays: -3,
+            isCompleted: true,
+            orderIndex: 0,
+          ),
+          Subtask(
+            id: 2,
+            title: 'Lighting & Overhead Macro Setup',
+            phase: SubtaskPhase.pre_prod,
+            relativeOffsetDays: -2,
+            isCompleted: false,
+            orderIndex: 1,
+          ),
+          Subtask(
+            id: 3,
+            title: 'Film Typing & Keymap Demo B-Roll',
+            phase: SubtaskPhase.prod,
+            relativeOffsetDays: -1,
+            isCompleted: false,
+            orderIndex: 2,
+          ),
+          Subtask(
+            id: 4,
+            title: 'Sound Design, Captions & 4K Export',
+            phase: SubtaskPhase.post_prod,
+            relativeOffsetDays: 0,
+            isCompleted: false,
+            orderIndex: 3,
+          ),
+        ],
       ),
 
-      // ── UNSCHEDULED BACKLOG STAGING TRAY (4 Ideas on Screen 1) ───────────
+      // ── 5. SCHEDULED IDEA (Dec 18 / today + 7d) ───────────────────────────
       Post(
-        id: nextId++,
-        title: 'Camera Rig Breakdown',
+        id: postId(4, 'demo_budget_cables_keycaps'),
+        title: 'Best Budget Coiled Cables & PBT Keycaps Under \$50',
+        platform: PlatformType.tiktok,
+        platforms: const [PlatformType.tiktok],
+        formatType: FormatType.short_form,
+        scheduledAt: relativeDay(7, 17, 0),
+        displayTimeLabel: '5:00 PM',
+        hookPreview:
+            'Hook: "Stop spending \$90 on custom cables before checking these..."',
+        status: PostStatus.idea,
+        progress: 0.0,
+        quickChips: const ['Budget', 'Gear'],
+        captionText:
+            'My top sub-\$50 double-shot PBT keycap sets and clean coiled USB-C cables for minimalist monochrome desks.',
+        hashtags: '#keycaps #coiledcable #budgettech #desksetup',
+        subtaskItems:
+            buildTemplateSubtasks(FormatType.short_form, completedCount: 0),
+      ),
+
+      // ── 6. BACKLOG / UNSCHEDULED DRAFTS (2 Items) ─────────────────────────
+      Post(
+        id: postId(5, 'demo_madlions_vs_redragon'),
+        title: 'Madlions MAD68HE vs. Redragon Nova Magnetic: Budget HE Shootout',
         platform: PlatformType.tiktok,
         platforms: const [PlatformType.tiktok],
         formatType: FormatType.short_form,
         isBacklog: true,
         status: PostStatus.to_shoot,
-        backlogStageLabel: 'Scripted',
-        hookPreview: 'Hook: "The cage-free handheld rig I take everywhere..."',
-        progress: 0.30,
-        quickChips: const ['B-Roll'],
-        subtaskItems: buildTemplateSubtasks(FormatType.short_form, completedCount: 1),
+        backlogStageLabel: 'To Shoot',
+        hookPreview:
+            'Hook: "Can a \$45 Hall-Effect keyboard actually keep up with flagship rapid trigger?"',
+        progress: 0.25,
+        quickChips: const ['Budget HE', 'Comparison'],
+        subtaskItems:
+            buildTemplateSubtasks(FormatType.short_form, completedCount: 2),
       ),
       Post(
-        id: nextId++,
-        title: 'Sponsor: Notion vs Obsidian',
+        id: postId(6, 'demo_minimalist_desk_tour'),
+        title: '2026 Minimalist Desk Setup Tour & Cable Management Guide',
         platform: PlatformType.youtube,
         platforms: const [PlatformType.youtube],
-        formatType: FormatType.brand_deal,
-        isBacklog: true,
-        status: PostStatus.idea,
-        backlogStageLabel: 'Drafting',
-        hookPreview: 'Hook: "After 1,000 notes in both, here is the truth..."',
-        progress: 0.25,
-        quickChips: const ['Audio'],
-        subtaskItems: buildTemplateSubtasks(FormatType.brand_deal, completedCount: 1),
-      ),
-      Post(
-        id: nextId++,
-        title: 'Creator Burnout Reality Check',
-        platform: PlatformType.linkedin,
-        platforms: const [PlatformType.linkedin, PlatformType.instagram],
-        formatType: FormatType.carousel,
+        formatType: FormatType.long_video,
         isBacklog: true,
         status: PostStatus.idea,
         backlogStageLabel: 'Idea',
-        hookPreview: 'Hook: "Why posting 3x a day without a system breaks you..."',
+        hookPreview:
+            'Hook: "Zero visible cables, monochrome peripherals, and my full 2026 creator rig..."',
         progress: 0.0,
-        subtaskItems: buildTemplateSubtasks(FormatType.carousel, completedCount: 0),
-      ),
-      Post(
-        id: nextId++,
-        title: 'Minimalist EDC Tech Pouch 2027',
-        platform: PlatformType.instagram,
-        platforms: const [PlatformType.instagram],
-        formatType: FormatType.short_form,
-        isBacklog: true,
-        status: PostStatus.idea,
-        backlogStageLabel: 'Idea',
-        hookPreview: 'Hook: "Every adapter and SSD in my everyday carry..."',
-        progress: 0.0,
-        subtaskItems: buildTemplateSubtasks(FormatType.short_form, completedCount: 0),
+        quickChips: const ['Desk Tour', 'Setup'],
+        subtaskItems:
+            buildTemplateSubtasks(FormatType.long_video, completedCount: 0),
       ),
     ];
   }
 
-  /// Initial pre-seeded Holiday & Trend Radar events anchored relative to today.
-  static List<RadarEvent> buildInitialRadarEvents() {
-    final today = initialSelectedDate;
-    return [
-      RadarEvent(
-        id: 1,
-        title: 'Apple Winter M6 Studio & Vision Pro 2 Keynote',
-        date: today.add(const Duration(days: 14)),
-        category: 'tech',
-        defaultLeadDays: 14,
-        countdownLabel: 'In 2 weeks',
-        description:
-            'Predicted high search volume for creator accessories, USB-C peripherals, and comparison carousels.',
-      ),
-      RadarEvent(
-        id: 2,
-        title: 'Black Friday & Cyber Week Creator Gear Sales',
-        date: today.add(const Duration(days: 21)),
-        category: 'retail',
-        defaultLeadDays: 21,
-        countdownLabel: 'In 3 weeks',
-        description:
-            'Audiences search for early buyer guides & deal roundups 2-3 weeks in advance.',
-      ),
-      RadarEvent(
-        id: 3,
-        title: 'Halloween Spooky Studio Transformation',
-        date: today.add(const Duration(days: 7)),
-        category: 'pop_culture',
-        defaultLeadDays: 7,
-        countdownLabel: 'In 7 days',
-        description:
-            'High engagement on set redesigns, themed lighting palettes, and seasonal props.',
-      ),
-      RadarEvent(
-        id: 4,
-        title: '72-Hour Flash Audio Plugin Drop & Review',
-        date: today.add(const Duration(days: 3)),
-        category: 'tech',
-        defaultLeadDays: 3,
-        countdownLabel: 'In 3 days',
-        description:
-            'Quick turnaround reaction short & before/after vocal chain test.',
-      ),
-    ];
-  }
+  /// Curated annual creator, cultural, tech, retail, and gaming milestones
+  /// across all 12 months (IDs `101..128`).
+  static const List<({
+    int id,
+    int month,
+    int day,
+    String title,
+    String category,
+    int leadDays,
+    String description,
+  })> _annualCreatorCalendar = [
+    // January
+    (
+      id: 101,
+      month: 1,
+      day: 1,
+      title: 'New Year Creator Reset & Systems',
+      category: 'pop_culture',
+      leadDays: 14,
+      description:
+          'High search demand for goal-setting frameworks, minimalist routines, and annual creator playbooks.',
+    ),
+    (
+      id: 102,
+      month: 1,
+      day: 7,
+      title: 'CES Tech & AI Hardware Week',
+      category: 'tech',
+      leadDays: 7,
+      description:
+          'Rapid reaction shorts, standout creator gadgets, and desk tech roundups from CES announcements.',
+    ),
+    (
+      id: 103,
+      month: 1,
+      day: 18,
+      title: 'Q1 Desk & Productivity Gear Refresh',
+      category: 'retail',
+      leadDays: 7,
+      description:
+          'New-year workspace upgrades, budget lighting kits, and workflow tool comparisons.',
+    ),
+    // February
+    (
+      id: 104,
+      month: 2,
+      day: 14,
+      title: "Valentine's Day Creator Gift & Aesthetic Picks",
+      category: 'retail',
+      leadDays: 14,
+      description:
+          'Last-minute gift guides, cozy lighting aesthetics, and curated everyday carry picks.',
+    ),
+    (
+      id: 105,
+      month: 2,
+      day: 20,
+      title: 'Winter Indie Gaming & Steam Next Fest',
+      category: 'gaming',
+      leadDays: 7,
+      description:
+          'First-impression clips, hidden gem demos, and cozy desk gaming setups.',
+    ),
+    (
+      id: 106,
+      month: 2,
+      day: 27,
+      title: 'MWC Mobile Camera & Flagship Launch Wave',
+      category: 'tech',
+      leadDays: 7,
+      description:
+          'Mobile creator camera tests, low-light video comparisons, and compact audio gear.',
+    ),
+    // March
+    (
+      id: 107,
+      month: 3,
+      day: 10,
+      title: 'Spring Studio Refresh & Declutter Tour',
+      category: 'pop_culture',
+      leadDays: 14,
+      description:
+          'Before-and-after studio resets, cable management hacks, and natural daylight setups.',
+    ),
+    (
+      id: 108,
+      month: 3,
+      day: 18,
+      title: 'GDC & Next-Gen Game Engine Showcase',
+      category: 'gaming',
+      leadDays: 7,
+      description:
+          'Visual breakdowns of new rendering tools, indie trailers, and creator commentary.',
+    ),
+    (
+      id: 109,
+      month: 3,
+      day: 28,
+      title: 'Q1 Creator Tech & Software Tier List',
+      category: 'tech',
+      leadDays: 7,
+      description:
+          'Honest Q1 winners and flops across editing apps, AI audio cleanup, and camera gear.',
+    ),
+    // April
+    (
+      id: 110,
+      month: 4,
+      day: 8,
+      title: 'Spring Audio & Creator Accessory Drops',
+      category: 'tech',
+      leadDays: 7,
+      description:
+          'Hands-on wireless mic tests, pocket LED reviews, and travel tripod shootouts.',
+    ),
+    (
+      id: 111,
+      month: 4,
+      day: 22,
+      title: 'Earth Day Minimalist & Sustainable Kit',
+      category: 'pop_culture',
+      leadDays: 14,
+      description:
+          'Buy-it-for-life creator gear, digital minimalism, and long-term hardware spotlights.',
+    ),
+    (
+      id: 112,
+      month: 4,
+      day: 29,
+      title: 'Spring Flash Sale & Budget Creator Finds',
+      category: 'retail',
+      leadDays: 7,
+      description:
+          'High-converting under-\$50 studio upgrades and affiliate gear roundups.',
+    ),
+    // May
+    (
+      id: 113,
+      month: 5,
+      day: 12,
+      title: 'Google I/O & AI Creator Tools Keynote',
+      category: 'tech',
+      leadDays: 7,
+      description:
+          'Real-world workflow tests of new AI video, audio, and scripting announcements.',
+    ),
+    (
+      id: 114,
+      month: 5,
+      day: 22,
+      title: 'Summer Travel & Pocket Filming Rig Guide',
+      category: 'retail',
+      leadDays: 14,
+      description:
+          'Compact one-bag filming kits, power banks, and mobile SSD backup workflows.',
+    ),
+    (
+      id: 115,
+      month: 5,
+      day: 30,
+      title: 'Summer Game Fest Hype & Predictions',
+      category: 'gaming',
+      leadDays: 7,
+      description:
+          'Trailer predictions, wishlist carousels, and creator watch-party prep.',
+    ),
+    // June
+    (
+      id: 116,
+      month: 6,
+      day: 6,
+      title: '6.6 Mid-Year Mega Sale & Deal Picks',
+      category: 'retail',
+      leadDays: 7,
+      description:
+          'Curated mid-year discounts on mics, lenses, desk mats, and creator essentials.',
+    ),
+    (
+      id: 117,
+      month: 6,
+      day: 9,
+      title: 'WWDC & Apple Creator Ecosystem Keynote',
+      category: 'tech',
+      leadDays: 7,
+      description:
+          'First-look shorts on macOS/iOS creator features, Continuity Camera, and editing updates.',
+    ),
+    (
+      id: 118,
+      month: 6,
+      day: 14,
+      title: 'Summer Game Fest & Major Trailer Reactions',
+      category: 'gaming',
+      leadDays: 3,
+      description:
+          'Fast-turnaround breakdowns of headline reveals and indie standouts.',
+    ),
+    (
+      id: 119,
+      month: 6,
+      day: 28,
+      title: 'Mid-Year Creator Analytics & Hook Retro',
+      category: 'pop_culture',
+      leadDays: 14,
+      description:
+          'Transparent mid-year growth lessons, best hooks, and content strategy pivots.',
+    ),
+    // July
+    (
+      id: 120,
+      month: 7,
+      day: 14,
+      title: 'Prime Day & Mid-Summer Creator Tech Deals',
+      category: 'retail',
+      leadDays: 14,
+      description:
+          'Buyer guides for microphones, capture cards, SSDs, and studio lighting discounts.',
+    ),
+    (
+      id: 121,
+      month: 7,
+      day: 24,
+      title: 'Mid-Year Everyday Carry & Tech Pouch Audit',
+      category: 'tech',
+      leadDays: 7,
+      description:
+          'Overhead flat-lay reels showcasing daily adapters, cables, and pocket gear.',
+    ),
+    // August
+    (
+      id: 122,
+      month: 8,
+      day: 10,
+      title: 'Back-to-School & Student Desk Setup Wave',
+      category: 'retail',
+      leadDays: 14,
+      description:
+          'Peak search season for dorm/study desks, budget laptops, and note-taking apps.',
+    ),
+    (
+      id: 123,
+      month: 8,
+      day: 21,
+      title: 'Gamescom Global Gaming Showcase',
+      category: 'gaming',
+      leadDays: 7,
+      description:
+          'Opening Night Live reactions, handheld gaming tests, and fall release calendars.',
+    ),
+    // September
+    (
+      id: 124,
+      month: 9,
+      day: 10,
+      title: 'Apple September iPhone & Pro Camera Keynote',
+      category: 'tech',
+      leadDays: 14,
+      description:
+          'Highest annual search spike for mobile video tests, ProRes workflows, and upgrade verdicts.',
+    ),
+    (
+      id: 125,
+      month: 9,
+      day: 22,
+      title: 'Fall Cozy Studio Lighting & Aesthetic Reset',
+      category: 'pop_culture',
+      leadDays: 7,
+      description:
+          'Warm tungsten lighting setups, autumn desk color palettes, and B-roll transitions.',
+    ),
+    // October
+    (
+      id: 126,
+      month: 10,
+      day: 15,
+      title: 'Early Holiday Gift Guide Sourcing Window',
+      category: 'retail',
+      leadDays: 14,
+      description:
+          'Brands finalize Q4 sponsorships and early holiday gift list roundups.',
+    ),
+    (
+      id: 127,
+      month: 10,
+      day: 24,
+      title: 'Spooky & Moody Studio Lighting Transformation',
+      category: 'pop_culture',
+      leadDays: 7,
+      description:
+          'High engagement on themed RGB studio makeovers and cinematic color grades.',
+    ),
+    (
+      id: 128,
+      month: 10,
+      day: 28,
+      title: 'October Pro Laptop & Chipset Launch Wave',
+      category: 'tech',
+      leadDays: 7,
+      description:
+          '4K export benchmarks, editing timeline stress tests, and creator buyer advice.',
+    ),
+    // November
+    (
+      id: 129,
+      month: 11,
+      day: 11,
+      title: '11.11 Mega Sale & Creator Gear Picks',
+      category: 'retail',
+      leadDays: 14,
+      description:
+          'Major regional e-commerce deals on cameras, lights, audio interfaces, and accessories.',
+    ),
+    (
+      id: 130,
+      month: 11,
+      day: 18,
+      title: 'The Game Awards Nominees & Hot Takes',
+      category: 'gaming',
+      leadDays: 7,
+      description:
+          'GOTY debates, creator tier lists, and community poll hooks.',
+    ),
+    (
+      id: 131,
+      month: 11,
+      day: 27,
+      title: 'Black Friday & Cyber Week Creator Deals',
+      category: 'retail',
+      leadDays: 14,
+      description:
+          'Audiences search for early buyer guides & deal roundups 2–3 weeks in advance.',
+    ),
+    // December
+    (
+      id: 132,
+      month: 12,
+      day: 12,
+      title: 'Holiday Creator Gift Guide Under \$100',
+      category: 'retail',
+      leadDays: 3,
+      description:
+          'Peak last-minute gift searches for practical creator accessories and desk tech.',
+    ),
+    (
+      id: 133,
+      month: 12,
+      day: 14,
+      title: 'The Game Awards Live Recap & Top Trailers',
+      category: 'gaming',
+      leadDays: 3,
+      description:
+          'Quick-turnaround reaction shorts covering winners and surprise announcements.',
+    ),
+    (
+      id: 134,
+      month: 12,
+      day: 20,
+      title: 'Year-End Tech Awards & Best Gear of the Year',
+      category: 'tech',
+      leadDays: 7,
+      description:
+          'Flagship year-in-review carousels and favorite camera/audio/desk picks.',
+    ),
+    (
+      id: 135,
+      month: 12,
+      day: 29,
+      title: 'Year-End Creator Recap & Next-Year Playbook',
+      category: 'pop_culture',
+      leadDays: 14,
+      description:
+          'High-retention storytelling format reflecting on wins, flops, and next-year goals.',
+    ),
+  ];
 
-  /// Initial pre-seeded Calendar Milestone Stickers anchored to the current month (CAL-04).
-  static Map<String, MilestoneStickerType> buildInitialMilestoneStickers() {
-    final today = initialSelectedDate;
-    final y = today.year;
-    final m = today.month;
-    final maxDay = DateTime(y, m + 1, 0).day;
+  /// Returns `true` if [id] belongs to the curated rolling annual creator calendar.
+  static bool isCuratedRadarSeedId(int id) => id >= 101 && id <= 199;
 
-    DateTime nonToday(int preferred) {
-      var d = preferred.clamp(1, maxDay);
-      if (d == today.day) {
-        d = d < maxDay ? d + 1 : d - 1;
+  /// Builds the rolling 45-day window of curated annual creator milestones
+  /// anchored to the next upcoming occurrence relative to [referenceDate]
+  /// (defaults to local today), excluding any [dismissedIds].
+  static List<RadarEvent> buildInitialRadarEvents({
+    DateTime? referenceDate,
+    Set<int> dismissedIds = const {},
+    int rollingWindowDays = 45,
+  }) {
+    final now = referenceDate ?? DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
+    final upcoming = <RadarEvent>[];
+    for (final entry in _annualCreatorCalendar) {
+      if (dismissedIds.contains(entry.id)) continue;
+
+      final maxDayThisYear = DateTime(today.year, entry.month + 1, 0).day;
+      var target = DateTime(
+        today.year,
+        entry.month,
+        entry.day.clamp(1, maxDayThisYear),
+      );
+      if (target.isBefore(today)) {
+        final maxDayNextYear =
+            DateTime(today.year + 1, entry.month + 1, 0).day;
+        target = DateTime(
+          today.year + 1,
+          entry.month,
+          entry.day.clamp(1, maxDayNextYear),
+        );
       }
-      return DateTime(y, m, d);
+
+      final daysUntil = target.difference(today).inDays;
+      if (daysUntil >= 0 && daysUntil <= rollingWindowDays) {
+        final event = RadarEvent(
+          id: entry.id,
+          title: entry.title,
+          date: target,
+          category: entry.category,
+          defaultLeadDays: entry.leadDays,
+          description: entry.description,
+        );
+        upcoming.add(
+          event.copyWith(
+            countdownLabel: event.dynamicCountdownLabel(from: today),
+          ),
+        );
+      }
     }
 
+    upcoming.sort((a, b) => a.date.compareTo(b.date));
+    return upcoming;
+  }
+
+  /// Initial Milestone Stickers anchored around today (`today`, `+4d`, `+7d` ->
+  /// Dec 11, Dec 15, Dec 18) for CAL-04.
+  static Map<String, MilestoneStickerType> buildInitialMilestoneStickers() {
+    final today = initialSelectedDate;
     return {
-      _formatDateKey(nonToday(12)): MilestoneStickerType.trendJack,
-      _formatDateKey(nonToday(20)): MilestoneStickerType.series,
-      _formatDateKey(nonToday(26)): MilestoneStickerType.collab,
+      _formatDateKey(today): MilestoneStickerType.brandDeal,
+      _formatDateKey(today.add(const Duration(days: 4))):
+          MilestoneStickerType.series,
+      _formatDateKey(today.add(const Duration(days: 7))):
+          MilestoneStickerType.trendJack,
     };
   }
 }

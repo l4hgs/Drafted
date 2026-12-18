@@ -54,28 +54,27 @@ Design and develop an offline-first mobile pre-production and content scheduling
 
 ### Editorial Calendar & Backlog View
 
-![Editorial Calendar and Backlog](./docs/screenshots/calendar.png)  
+<img src="./docs/screenshots/calendar.png" alt="Editorial Calendar and Backlog" width="220" />  
+
 _Demonstrates the Month and Agenda calendar interface with multi-platform post indicators, live pipeline status counts, milestone stickers, and the expandable Backlog tray._
 
 ### Format-Aware Production Workbench
 
-![Production Tasks Workbench](./docs/screenshots/tasks.png)  
+<img src="./docs/screenshots/tasks.png" alt="Production Tasks Workbench" width="220" />  
+
 _Demonstrates the post detail drawer with format checklist templates, phase-grouped subtasks (Pre-Production, Production, Post-Production), T-offset due dates, and the Metadata Vault._
 
 ### Rolling Trend Radar
 
-![Rolling Trend Radar](./docs/screenshots/radar.png)  
+<img src="./docs/screenshots/radar.png" alt="Rolling Trend Radar" width="220" />  
+
 _Demonstrates the rolling 45-day creator milestone feed with Lead Window and Category filters, custom signal controls, and direct draft conversion._
 
 ### Native Publish Bridge
 
-![Native Publish Bridge](./docs/screenshots/publish.png)  
+<img src="./docs/screenshots/publish.png" alt="Native Publish Bridge" width="220" />  
+
 _Demonstrates the ready-post switcher, live publish countdown, one-tap caption and hashtag copying, and native social platform handoff controls._
-
-### Authentication & Account Management
-
-![Authentication Screen](./docs/screenshots/auth.png)  
-_Demonstrates the Email/Password and Google OAuth sign-in flow used to establish unified `auth.uid()` synchronization across Drafted and Drafty._
 
 ---
 
